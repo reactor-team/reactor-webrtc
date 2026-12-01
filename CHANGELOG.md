@@ -35,8 +35,9 @@
     backend is left out and nothing fails.
   - A stream NVENC does not take (an odd size, one outside the GPU's limits,
     no encode session left) goes to the codec's software encoder, in a peer
-    connection and in the standalone codecs; a session that fails mid-stream
-    hands over to it in a peer connection.
+    connection and in the standalone codecs. Mid-stream, a session that fails
+    or a new frame size it cannot reopen at hands over to it in a peer
+    connection.
 - **NVDEC decodes H.265** (Main, 8-bit 4:2:0) where the GPU does, with the
   other four codecs, and so does the `NVDEC` standalone decoder.
 - **H.265 runs standalone**: `VideoCodec::H265` is no longer refused by

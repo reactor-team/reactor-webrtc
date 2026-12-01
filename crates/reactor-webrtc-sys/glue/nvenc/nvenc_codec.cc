@@ -244,8 +244,10 @@ webrtc::FrameDependencyStructure L1T1Structure(int width, int height) {
 // control is CBR at the rate SetRates() last gave, so the encoded size of each
 // frame stays near the target. InitEncode fails for a size the GPU does not
 // encode, an odd size (4:2:0 needs even dimensions) or a session the GPU
-// cannot open, for a software encoder to take over; a session that fails
-// mid-stream answers WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE.
+// cannot open, for a software encoder to take over. Mid-stream, a session
+// that fails, or a new frame size it cannot reopen at, answers
+// WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE, the one code on which libwebrtc's
+// fallback wrapper switches encoders.
 class NvencVideoEncoder : public webrtc::VideoEncoder {
  public:
   NvencVideoEncoder(std::shared_ptr<NvencLibrary> lib,
@@ -300,9 +302,17 @@ class NvencVideoEncoder : public webrtc::VideoEncoder {
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer =
         frame.video_frame_buffer();
     if (buffer->width() != width_ || buffer->height() != height_) {
-      // A new size is a new sequence, starting at a key frame.
-      const int rc = Open(buffer->width(), buffer->height());
-      if (rc != WEBRTC_VIDEO_CODEC_OK) return rc;
+      // A new size is a new sequence, starting at a key frame. One NVENC
+      // does not take (odd, outside the GPU's limits, no session left) goes
+      // to software: the fallback wrapper switches encoders mid-stream only
+      // on WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE, and any other error would
+      // end the stream.
+      if (Open(buffer->width(), buffer->height()) != WEBRTC_VIDEO_CODEC_OK) {
+        RTC_LOG(LS_WARNING) << "NVENC: no session at " << buffer->width()
+                            << "x" << buffer->height()
+                            << "; handing the stream to software";
+        return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+      }
     }
     bool key_frame = force_key_frame_;
     if (frame_types) {
