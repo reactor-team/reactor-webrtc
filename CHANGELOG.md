@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 — H.265, and NVENC on NVIDIA GPUs
+
+H.265 crosses a peer connection, and NVIDIA GPUs encode H.264, H.265 and AV1
+with NVENC and decode H.265 with NVDEC. On an RTX PRO 6000, NVENC encodes a
+720p AV1 frame in 1.7 ms where libaom takes 3.7 ms. The prebuilt becomes
+`webrtc-7907-a5ddff60-p17`, and `ReactorFactoryOptions` grows, so code that
+builds it through `reactor-webrtc-sys` directly needs this version's headers.
 
 ### Added
 
