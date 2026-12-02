@@ -1,11 +1,12 @@
-"""Video decode on NVIDIA GPUs with NVDEC: H.264, VP8, VP9 and AV1.
+"""Video decode on NVIDIA GPUs with NVDEC: H.264, H.265, VP8, VP9 and AV1.
 
 Asking for NVDEC never fails: where no NVIDIA GPU is (any machine without
 one, macOS) the backend is left out and video decodes as before, and a codec
 the GPU does not decode stays in software. The tests that decode on NVDEC need
 a GPU that decodes the codec and are skipped elsewhere; the streams they decode
 come from the process's own encoders, so a codec this process cannot encode
-(H.264 on Linux without OpenH264) is skipped.
+(H.264 on Linux without OpenH264, H.265 without NVENC) is skipped; test_nvenc
+decodes NVENC's H.265 on NVDEC.
 """
 
 from __future__ import annotations
@@ -19,7 +20,13 @@ from test_loopback import connect, make_peer
 from test_video_codec import FRAME_US, MIN_PSNR_DB, frame, psnr
 
 W, H = 320, 180
-CODECS = [rw.VideoCodec.H264, rw.VideoCodec.Vp8, rw.VideoCodec.Vp9, rw.VideoCodec.Av1]
+CODECS = [
+    rw.VideoCodec.H264,
+    rw.VideoCodec.H265,
+    rw.VideoCodec.Vp8,
+    rw.VideoCodec.Vp9,
+    rw.VideoCodec.Av1,
+]
 
 
 def ids(codec: rw.VideoCodec) -> str:
@@ -47,7 +54,9 @@ def test_asking_for_nvdec_never_fails(codecs: rw.VideoCodecs) -> None:
     for support in nvdec_decoders(codecs):
         assert support.codec in CODECS
         assert support.hardware
-    assert not [s for s in codecs.capabilities().encoders if s.implementation == "NVDEC"]
+    assert not [
+        s for s in codecs.capabilities().encoders if s.implementation == "NVDEC"
+    ]
 
 
 def test_without_asking_there_is_no_nvdec() -> None:
@@ -55,7 +64,9 @@ def test_without_asking_there_is_no_nvdec() -> None:
 
 
 @pytest.mark.parametrize("codec", CODECS, ids=ids)
-def test_nvdec_is_the_first_decoder(codecs: rw.VideoCodecs, codec: rw.VideoCodec) -> None:
+def test_nvdec_is_the_first_decoder(
+    codecs: rw.VideoCodecs, codec: rw.VideoCodec
+) -> None:
     require_nvdec(codecs, codec)
     decoder = codecs.decoder(codec)
 
@@ -64,7 +75,9 @@ def test_nvdec_is_the_first_decoder(codecs: rw.VideoCodecs, codec: rw.VideoCodec
 
 
 @pytest.mark.parametrize("codec", CODECS, ids=ids)
-def test_a_stream_decodes_frame_by_frame(codecs: rw.VideoCodecs, codec: rw.VideoCodec) -> None:
+def test_a_stream_decodes_frame_by_frame(
+    codecs: rw.VideoCodecs, codec: rw.VideoCodec
+) -> None:
     require_nvdec(codecs, codec)
     encoder = codecs.encoder(codec, W, H, bitrate_bps=2_000_000, framerate=30.0)
     decoder = codecs.decoder(codec, backend=rw.CodecBackend.Hardware)
@@ -78,7 +91,9 @@ def test_a_stream_decodes_frame_by_frame(codecs: rw.VideoCodecs, codec: rw.Video
         picture = decoder.decode(encoded.data)
         assert picture is not None, f"frame {i} gave no picture"
         assert picture.shape == (H, W, 3)
-        assert psnr(src, picture) >= MIN_PSNR_DB, f"frame {i}: {psnr(src, picture):.1f} dB"
+        assert psnr(src, picture) >= MIN_PSNR_DB, (
+            f"frame {i}: {psnr(src, picture):.1f} dB"
+        )
     assert not decoder.needs_key_frame
 
 
@@ -135,7 +150,9 @@ async def test_a_peer_connection_decodes_on_nvdec(
     sender = make_peer(factory)
     receiver = make_peer(factory, on_track=on_track)
     video = factory.create_video_track(f"nvdec-{ids(codec)}")
-    transceiver = sender.pc.add_transceiver(rw.MediaKind.Video, rw.TransceiverDirection.SendOnly)
+    transceiver = sender.pc.add_transceiver(
+        rw.MediaKind.Video, rw.TransceiverDirection.SendOnly
+    )
     await transceiver.set_codec_preferences([codec])
     await transceiver.set_track(video)
     assert await connect(sender, receiver), "peers did not connect within timeout"
@@ -146,11 +163,15 @@ async def test_a_peer_connection_decodes_on_nvdec(
         await asyncio.sleep(0.033)
         if i % 15 == 0:
             stats = await receiver.pc.get_stats()
-            inbound = next((s for s in stats.inbound_rtp if s.kind == rw.StreamKind.Video), None)
+            inbound = next(
+                (s for s in stats.inbound_rtp if s.kind == rw.StreamKind.Video), None
+            )
             if inbound is not None and inbound.frames_decoded >= 30:
                 break
 
-    assert inbound is not None and inbound.frames_decoded >= 30, "too few frames decoded"
+    assert inbound is not None and inbound.frames_decoded >= 30, (
+        "too few frames decoded"
+    )
     assert inbound.decoder_implementation == "NVDEC", inbound.decoder_implementation
 
 
@@ -172,7 +193,9 @@ async def test_a_stream_too_small_for_nvdec_decodes_in_software(
     sender = make_peer(factory)
     receiver = make_peer(factory, on_track=on_track)
     video = factory.create_video_track(f"nvdec-small-{ids(codec)}")
-    transceiver = sender.pc.add_transceiver(rw.MediaKind.Video, rw.TransceiverDirection.SendOnly)
+    transceiver = sender.pc.add_transceiver(
+        rw.MediaKind.Video, rw.TransceiverDirection.SendOnly
+    )
     await transceiver.set_codec_preferences([codec])
     await transceiver.set_track(video)
     assert await connect(sender, receiver), "peers did not connect within timeout"
@@ -183,11 +206,15 @@ async def test_a_stream_too_small_for_nvdec_decodes_in_software(
         await asyncio.sleep(0.033)
         if i % 15 == 0:
             stats = await receiver.pc.get_stats()
-            inbound = next((s for s in stats.inbound_rtp if s.kind == rw.StreamKind.Video), None)
+            inbound = next(
+                (s for s in stats.inbound_rtp if s.kind == rw.StreamKind.Video), None
+            )
             if inbound is not None and inbound.frames_decoded >= 30:
                 break
 
-    assert inbound is not None and inbound.frames_decoded >= 30, "too few frames decoded"
+    assert inbound is not None and inbound.frames_decoded >= 30, (
+        "too few frames decoded"
+    )
     assert "fallback from: NVDEC" in inbound.decoder_implementation, (
         inbound.decoder_implementation
     )
@@ -293,7 +320,9 @@ def test_a_standalone_stream_too_small_for_nvdec_decodes_in_software(
         picture = decoder.decode(encoded.data)
         assert picture is not None, f"frame {i} gave no picture"
         assert picture.shape == (size, size, 3)
-        assert psnr(src, picture) >= MIN_PSNR_DB, f"frame {i}: {psnr(src, picture):.1f} dB"
+        assert psnr(src, picture) >= MIN_PSNR_DB, (
+            f"frame {i}: {psnr(src, picture):.1f} dB"
+        )
 
 
 @pytest.mark.parametrize("codec", [rw.VideoCodec.Vp9, rw.VideoCodec.Av1], ids=ids)
