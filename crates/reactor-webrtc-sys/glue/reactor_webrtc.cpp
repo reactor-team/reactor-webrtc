@@ -906,6 +906,9 @@ struct ReactorTransceiver {
   // handle alone, independent of whether the owning ReactorPeerConnection has
   // since been destroyed.
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
+  // The factory's video encoder factory (see ReactorFactory::video_encoders),
+  // alive as long as `factory` is.
+  const webrtc::VideoEncoderFactory* video_encoders = nullptr;
 };
 
 // Owns the three WebRTC threads alongside the factory. The threads must outlive
@@ -917,6 +920,12 @@ struct ReactorFactory {
   std::unique_ptr<webrtc::Thread> signaling_thread;
   webrtc::scoped_refptr<FrameAdm> adm;
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
+  // The video encoder factory `factory` was created with. Its media engine
+  // owns it, so it lives as long as `factory` does. Unlike the factory's
+  // GetRtpSenderCapabilities, which libwebrtc lists once when the factory is
+  // created, it answers with the codecs available now: the H264 and H265 a
+  // custom encoder slot adds once it exists.
+  const webrtc::VideoEncoderFactory* video_encoders = nullptr;
 };
 
 // Bridges PeerConnectionObserver callbacks to the C function pointers.
@@ -995,6 +1004,8 @@ struct ReactorPeerConnection {
   // not the connection, so transceiver handles need it too — see
   // ReactorTransceiver::factory.
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
+  // The factory's video encoder factory (see ReactorFactory::video_encoders).
+  const webrtc::VideoEncoderFactory* video_encoders = nullptr;
   // The factory's network thread, where the SCTP transport lives. The safe
   // crate keeps the factory, and so this thread, alive as long as the
   // connection.
@@ -1636,6 +1647,7 @@ void* reactor_webrtc_peer_connection_create(void* factory,
 
   auto rpc = std::make_unique<ReactorPeerConnection>();
   rpc->factory = rf->factory;
+  rpc->video_encoders = rf->video_encoders;
   rpc->network_thread = rf->network_thread.get();
   ReactorPcCallbacks cb{};
   if (callbacks) cb = *callbacks;
@@ -2241,7 +2253,8 @@ void* reactor_webrtc_peer_connection_add_transceiver(void* pc, int media_kind,
   init.direction = static_cast<webrtc::RtpTransceiverDirection>(direction);
   auto result = rpc->pc->AddTransceiver(mt, init);
   if (!result.ok()) return nullptr;
-  return new ReactorTransceiver{result.MoveValue(), rpc->factory};
+  return new ReactorTransceiver{result.MoveValue(), rpc->factory,
+                                rpc->video_encoders};
 }
 
 // Number of transceivers on the peer connection (post-negotiation this
@@ -2259,7 +2272,8 @@ void* reactor_webrtc_peer_connection_get_transceiver(void* pc, int index) {
   if (!rpc || !rpc->pc || index < 0) return nullptr;
   auto tcs = rpc->pc->GetTransceivers();
   if (static_cast<size_t>(index) >= tcs.size()) return nullptr;
-  return new ReactorTransceiver{tcs[static_cast<size_t>(index)], rpc->factory};
+  return new ReactorTransceiver{tcs[static_cast<size_t>(index)], rpc->factory,
+                                rpc->video_encoders};
 }
 
 // Media kind of a transceiver: 0 = audio, 1 = video, -1 = unknown.
@@ -2356,20 +2370,52 @@ int reactor_webrtc_rtp_transceiver_set_video_codec_preferences(
   std::vector<webrtc::RtpCodecCapability> ordered;
   ordered.reserve(caps.codecs.size());
   std::vector<bool> used(caps.codecs.size(), false);
+  // A named codec the factory's list lacks may still be one the connection
+  // offers: libwebrtc lists the factory's capabilities once, when the factory
+  // is created, and the H264 and H265 a custom encoder slot adds exist only
+  // once the slot does. The connection lists its codecs when it is created,
+  // so it has them if the slot existed by then. Each such codec is taken from
+  // the encoder factory's current formats, which libwebrtc matches against
+  // the connection's codecs by name and codec-specific parameters.
+  std::vector<webrtc::RtpCodecCapability> late;
   for (int i = 0; i < codecs_len && codec_names; ++i) {
     const char* name = codec_names[i];
     if (!name) continue;
+    bool listed = false;
     for (size_t j = 0; j < caps.codecs.size(); ++j) {
-      if (!used[j] && caps.codecs[j].name == name) {
+      if (caps.codecs[j].name != name) continue;
+      listed = true;
+      if (!used[j]) {
         ordered.push_back(caps.codecs[j]);
         used[j] = true;
       }
+    }
+    if (listed || !h->video_encoders) continue;
+    for (const auto& format : h->video_encoders->GetSupportedFormats()) {
+      if (format.name != name) continue;
+      webrtc::RtpCodecCapability codec;
+      codec.kind = webrtc::MediaType::VIDEO;
+      codec.name = format.name;
+      codec.clock_rate = 90000;
+      codec.parameters = format.parameters;
+      late.push_back(codec);
+      ordered.push_back(std::move(codec));
     }
   }
   for (size_t j = 0; j < caps.codecs.size(); ++j) {
     if (!used[j]) ordered.push_back(caps.codecs[j]);
   }
 
+  if (h->tc->SetCodecPreferences(ordered).ok()) return 1;
+  if (late.empty()) return 0;
+  // The connection does not have them either (the slot came after it): the
+  // preferences without them, as before.
+  ordered.erase(std::remove_if(ordered.begin(), ordered.end(),
+                               [&](const webrtc::RtpCodecCapability& c) {
+                                 return std::find(late.begin(), late.end(), c) !=
+                                        late.end();
+                               }),
+                ordered.end());
   return h->tc->SetCodecPreferences(ordered).ok() ? 1 : 0;
 }
 
@@ -3337,19 +3383,22 @@ void* reactor_webrtc_factory_create(const ReactorFactoryOptions* opts,
 
   auto apm = build_apm(opts->apm_flags);
 
+  auto video_encoders = std::make_unique<ReactorCompositeVideoEncoderFactory>(
+      state, std::move(openh264_enc), std::move(apple_enc));
+  f->video_encoders = video_encoders.get();
   f->factory = webrtc::CreatePeerConnectionFactory(
       f->network_thread.get(), f->worker_thread.get(),
       f->signaling_thread.get(), adm,
       webrtc::CreateBuiltinAudioEncoderFactory(),
       webrtc::CreateBuiltinAudioDecoderFactory(),
-      std::make_unique<ReactorCompositeVideoEncoderFactory>(
-          state, std::move(openh264_enc), std::move(apple_enc)),
+      std::move(video_encoders),
       std::make_unique<ReactorCompositeVideoDecoderFactory>(
           std::move(nvdec_dec), std::move(openh264_dec), std::move(apple_dec),
           state),
       /*audio_mixer=*/nullptr, /*audio_processing=*/apm,
       /*audio_frame_processor=*/nullptr, std::move(trials));
   if (!f->factory) {
+    f->video_encoders = nullptr;
     write_error(err, err_cap, "CreatePeerConnectionFactory returned null");
     return nullptr;
   }
