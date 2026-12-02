@@ -16,6 +16,17 @@
 
 ### Fixed
 
+- **A Python process with a live peer connection no longer aborts on exit
+  (Linux).** WebRTC calls back on its own threads: an RTP packet reaching a
+  `FrameTransform`, an ICE candidate, a data channel message. One that arrived
+  while Python was finalizing asked for the GIL. CPython ended that thread with
+  `pthread_exit`, whose unwind crossed the callback's `extern "C"` trampoline
+  and aborted the process ("panic in a function that cannot unwind"). An
+  `atexit` hook now runs before finalization. It stops callbacks from entering
+  Python and waits, with the GIL released, for those already inside. A callback
+  that arrives after that point does nothing: a `FrameTransform` forwards the
+  frame and an inline encoder drops it.
+
 - **A tvOS app no longer references a camera API through libwebrtc.** The tvOS
   build carried a helper category on `AVCaptureSession` that only the camera
   capturer calls, and tvOS has no camera capturer. An app links libwebrtc with

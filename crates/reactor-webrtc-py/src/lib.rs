@@ -29,7 +29,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Process-wide guard: libwebrtc starts global threads on factory creation and
@@ -74,6 +74,52 @@ mod exceptions {
     );
 }
 use exceptions::{DataChannelMessageTooLarge, DataChannelQueueFull};
+
+// ── Callbacks at interpreter exit ─────────────────────────────────────────────
+//
+// WebRTC calls back on its own threads, and a peer connection still alive at
+// exit keeps doing so: an RTP packet reaches a FrameTransform, an ICE candidate
+// arrives. Once Python finalizes, a thread asking for the GIL is ended where it
+// stands (PyGILState_Ensure calls pthread_exit, Python < 3.14), and on Linux
+// that unwinds through the extern "C" trampoline the callback runs in and
+// aborts the process. So callbacks take the GIL through `with_python`, and an
+// atexit hook, which runs before finalization, closes that door: later
+// callbacks skip Python, and the hook waits, the GIL released, for those
+// already inside to return.
+
+/// Set by the atexit hook: callbacks no longer enter Python.
+static EXITING: AtomicBool = AtomicBool::new(false);
+/// Callbacks between deciding to enter Python and leaving it.
+static IN_PYTHON: AtomicUsize = AtomicUsize::new(0);
+
+/// `Python::with_gil` for a callback on a WebRTC thread: runs `f`, or nothing
+/// (`None`) once the interpreter is exiting.
+fn with_python<R>(f: impl for<'py> FnOnce(Python<'py>) -> R) -> Option<R> {
+    // Counted before the check, both SeqCst: either the hook sees this
+    // callback and waits for it, or the callback sees the hook's flag.
+    IN_PYTHON.fetch_add(1, Ordering::SeqCst);
+    let out = if EXITING.load(Ordering::SeqCst) {
+        None
+    } else {
+        Some(Python::with_gil(f))
+    };
+    IN_PYTHON.fetch_sub(1, Ordering::SeqCst);
+    out
+}
+
+/// The atexit hook: callbacks stop entering Python, and those already in it
+/// (or waiting for the GIL) get it and return before finalization starts. A
+/// callback that never returns is given up on after a few seconds.
+#[pyfunction]
+fn _stop_callbacks(py: Python<'_>) {
+    EXITING.store(true, Ordering::SeqCst);
+    py.allow_threads(|| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while IN_PYTHON.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+}
 
 /// Read a `format=` argument naming a pixel layout: `"bgra"` or `"rgb24"`,
 /// in any case.
@@ -1817,7 +1863,7 @@ impl Track {
         py.allow_threads(|| {
             native.on_frame_as_timed(format, move |frame, convert| {
                 let handed_at = std::time::Instant::now();
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let bytes = PyBytes::new_bound(py, frame.pixels);
                     let meta = frame.metadata.map(|m| {
                         Py::new(py, FrameMetadata::from(m))
@@ -1903,7 +1949,7 @@ impl Track {
         let native = Arc::clone(self.video()?);
         py.allow_threads(|| {
             native.on_encoder_feedback(move |fb| {
-                Python::with_gil(|py| match fb {
+                with_python(|py| match fb {
                     rw::EncoderFeedback::KeyFrameRequest => {
                         let _ = callback.call1(py, (KeyFrameRequest,));
                     }
@@ -1933,7 +1979,7 @@ impl Track {
         // Same worker-thread dispatch as `on_video_frame`.
         py.allow_threads(|| {
             native.on_frame(move |frame| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let raw: Vec<u8> = frame.pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
                     let bytes = PyBytes::new_bound(py, &raw);
                     let _ = callback
@@ -2055,7 +2101,7 @@ impl EncodedVideoTrack {
     /// `RateUpdate { bitrate_bps, framerate_fps }`. Latest registration wins.
     fn on_encoder_feedback(&mut self, callback: PyObject) -> PyResult<()> {
         self.native()?.on_encoder_feedback(move |fb| {
-            Python::with_gil(|py| match fb {
+            with_python(|py| match fb {
                 rw::EncoderFeedback::KeyFrameRequest => {
                     let _ = callback.call1(py, (KeyFrameRequest,));
                 }
@@ -2215,7 +2261,7 @@ impl FrameTransform {
     #[new]
     fn new(cb: PyObject) -> Self {
         let inner = rw::FrameTransform::new(move |frame| {
-            Python::with_gil(|py| {
+            with_python(|py| {
                 let replacement = Arc::new(Mutex::new(None::<Vec<u8>>));
                 let py_frame = match Py::new(
                     py,
@@ -2241,6 +2287,7 @@ impl FrameTransform {
                 }
                 rw::FrameAction::from(action)
             })
+            .unwrap_or(rw::FrameAction::Forward)
         });
         Self { inner }
     }
@@ -2549,7 +2596,7 @@ impl DataChannel {
     fn on_buffered_amount_low(&self, py: Python, callback: PyObject) {
         py.allow_threads(|| {
             self.inner.on_buffered_amount_low(move || {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = callback.call0(py);
                 });
             });
@@ -2593,7 +2640,7 @@ impl DataChannel {
             let _registering = self.registering.lock().unwrap();
             self.inner.on_message(move |data, binary| {
                 let handed_at = std::time::Instant::now();
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let bytes = PyBytes::new_bound(py, data);
                     totals.add(std::time::Duration::ZERO, handed_at);
                     let _ = callback.call1(py, (bytes, binary));
@@ -2617,7 +2664,7 @@ impl DataChannel {
     fn on_state_change(&self, py: Python, callback: PyObject) {
         py.allow_threads(|| {
             self.inner.on_state_change(move |s| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = callback.call1(py, (DataChannelState::from(s),));
                 });
             });
@@ -2629,7 +2676,7 @@ impl DataChannel {
     fn on_open(&self, py: Python, callback: PyObject) {
         py.allow_threads(|| {
             self.inner.on_open(move || {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = callback.call0(py);
                 });
             });
@@ -2641,7 +2688,7 @@ impl DataChannel {
     fn on_close(&self, py: Python, callback: PyObject) {
         py.allow_threads(|| {
             self.inner.on_close(move || {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = callback.call0(py);
                 });
             });
@@ -2734,7 +2781,7 @@ impl PeerConnectionObserver {
         if let Some(cb) = &self.on_connection_state_change {
             let cb = cb.clone_ref(py);
             obs = obs.on_connection_state_change(move |s| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = cb.call1(py, (PeerConnectionState::from(s),));
                 });
             });
@@ -2742,7 +2789,7 @@ impl PeerConnectionObserver {
         if let Some(cb) = &self.on_ice_gathering_change {
             let cb = cb.clone_ref(py);
             obs = obs.on_ice_gathering_change(move |s| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let _ = cb.call1(py, (IceGatheringState::from(s),));
                 });
             });
@@ -2750,7 +2797,7 @@ impl PeerConnectionObserver {
         if let Some(cb) = &self.on_ice_candidate {
             let cb = cb.clone_ref(py);
             obs = obs.on_ice_candidate(move |cand| {
-                Python::with_gil(|py| match Py::new(py, IceCandidate::from(cand)) {
+                with_python(|py| match Py::new(py, IceCandidate::from(cand)) {
                     Ok(py_cand) => {
                         let _ = cb.call1(py, (py_cand,));
                     }
@@ -2761,7 +2808,7 @@ impl PeerConnectionObserver {
         if let Some(cb) = &self.on_track {
             let cb = cb.clone_ref(py);
             obs = obs.on_track(move |track| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let kind = match &track {
                         rw::RemoteTrack::Video(_) => MediaKind::Video,
                         rw::RemoteTrack::Audio(_) => MediaKind::Audio,
@@ -2778,7 +2825,7 @@ impl PeerConnectionObserver {
         if let Some(cb) = &self.on_data_channel {
             let cb = cb.clone_ref(py);
             obs = obs.on_data_channel(move |dc| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     match Py::new(
                         py,
                         DataChannel {
@@ -3584,7 +3631,7 @@ impl PeerConnectionFactory {
                 ));
             }
             options.encoder = Some(rw::TrackVideoEncoder::Inline(Box::new(move |raw| {
-                Python::with_gil(|py| {
+                with_python(|py| {
                     let info = RawVideoFrameInfo {
                         codec: match raw.codec {
                             rw::VideoCodec::Vp8 => VideoCodec::Vp8,
@@ -3641,6 +3688,7 @@ impl PeerConnectionFactory {
                     );
                     None
                 })
+                .flatten()
             })));
         }
 
@@ -3795,6 +3843,9 @@ fn reactor_webrtc(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.worker_threads(1);
     pyo3_async_runtimes::tokio::init(builder);
+    m.py()
+        .import_bound("atexit")?
+        .call_method1("register", (wrap_pyfunction!(_stop_callbacks, m)?,))?;
 
     m.add_class::<IceServer>()?;
     m.add_class::<BundlePolicy>()?;
