@@ -26,6 +26,8 @@ committed (see `../.gitignore`).
    also stages the bundled libc++ (see "Bundled libc++" below).
 5. **Publish** — `publish.sh` cuts a **GitHub Release** (tag
    `webrtc-<milestone>-<commit>-p<patch>`) and uploads every per-target asset.
+   Consumers pin an asset by its sha256, so the script fails if an asset the
+   release already had differs after the upload.
    `reactor-webrtc-sys` (build.rs mode 2) consumes them via their stable
    release-download URLs:
    `…/releases/download/<tag>/reactor-webrtc-<os>-<arch>-<profile>.tar.zst`
