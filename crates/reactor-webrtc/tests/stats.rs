@@ -427,6 +427,31 @@ mod tests {
             r.decode_finish_ms >= r.decode_start_ms,
             "decode ran backwards: {t:?}"
         );
+        let now_ms = reactor_webrtc::time_micros() / 1000;
+        for stamp in [
+            r.receive_start_ms,
+            r.receive_finish_ms,
+            r.decode_start_ms,
+            r.decode_finish_ms,
+        ] {
+            assert!(
+                (now_ms - stamp).abs() < 60_000,
+                "receiver stamp {stamp}, now {now_ms}: {t:?}"
+            );
+        }
+        // Negative until libwebrtc has estimated the sender's clock.
+        for stamp in [
+            s.capture_ms,
+            s.encode_start_ms,
+            s.encode_finish_ms,
+            s.packetization_finish_ms,
+            s.pacer_exit_ms,
+        ] {
+            assert!(
+                stamp <= 0 || (now_ms - stamp).abs() < 60_000,
+                "sender stamp {stamp}, now {now_ms}: {t:?}"
+            );
+        }
 
         println!(
             "video_stats_report_per_stage_latency ✅\n  \

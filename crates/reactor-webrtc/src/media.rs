@@ -205,13 +205,14 @@ impl crate::sender_meta::SenderMetaSource for CaptureTimeMeta {
     fn take(&self, frame: &crate::encoded::EncodedFrame) -> Option<crate::metadata::FrameMetadata> {
         // Look up rather than remove, and only with a real timestamp: simulcast
         // layers of one frame share capture_time_ms and each must find the entry.
-        if frame.capture_time_ms <= 0 {
+        // The key is on the engine clock, so it is looked up by the raw value.
+        if frame.raw_capture_time_ms <= 0 {
             return None;
         }
         self.0
             .lock()
             .ok()
-            .and_then(|g| g.0.get(&frame.capture_time_ms).cloned())
+            .and_then(|g| g.0.get(&frame.raw_capture_time_ms).cloned())
     }
 }
 
@@ -490,10 +491,12 @@ impl Track {
         // One reading, two uses. The trailer carries it exactly as it is, because
         // that is the caller's own timeline and rounding it would be this library
         // editing a number it does not own. The join key and the capture
-        // timestamp libwebrtc gets are derived from the same value, and the
-        // millisecond truncation and uniqueness nudge they need stop there.
+        // timestamp libwebrtc gets are derived from the same value, converted to
+        // the engine clock, or from the engine clock's present when the value is
+        // not a recent reading of the public one; the millisecond truncation and
+        // uniqueness nudge they need stop there.
         let declared = capture_time_us.unwrap_or_else(crate::time_micros);
-        let capture_us = self.alloc_send_capture_us(Some(declared));
+        let capture_us = self.alloc_send_capture_us(crate::clock::engine_capture_us(declared));
         let meta = crate::metadata::FrameMetadata {
             frame_id: self.next_frame_id(),
             // The wire field is unsigned and 0 is its "unset", so a negative
@@ -506,18 +509,20 @@ impl Track {
         self.push_pixels_ts(pixels, width, height, capture_us, pixel_format);
     }
 
-    /// Return a strictly-increasing capture timestamp in microseconds for use
-    /// as the sender-map key and `push_video_frame_ts` argument.
+    /// Return a strictly-increasing capture timestamp in microseconds on the
+    /// engine clock, for use as the sender-map key and `push_pixels_ts`
+    /// argument.
     ///
-    /// `requested` is the caller's own capture time, or `None` to read the
-    /// clock. Either way two frames in the same millisecond would produce the
-    /// same `capture_ms` key and share one metadata entry, so the counter
-    /// advances by 1 ms when the source hasn't moved, guaranteeing unique keys
+    /// `engine_us` is the caller's capture time on the engine clock (the caller
+    /// converts), or `None` for "on arrival", which reads the engine clock.
+    /// Either way two frames in the same millisecond would produce the same
+    /// `capture_ms` key and share one metadata entry, so the counter advances
+    /// by 1 ms when the source hasn't moved, guaranteeing unique keys
     /// regardless of call frequency.
-    pub(crate) fn alloc_send_capture_us(&self, requested: Option<i64>) -> i64 {
-        let raw_ms = match requested {
+    pub(crate) fn alloc_send_capture_us(&self, engine_us: Option<i64>) -> i64 {
+        let raw_ms = match engine_us {
             Some(us) => us / 1000,
-            None => crate::time_micros() / 1000,
+            None => crate::clock::engine_now_us() / 1000,
         };
         next_unique_capture_ms(&self.last_send_ms, raw_ms) * 1000
     }
@@ -554,8 +559,8 @@ impl Track {
         }
     }
 
-    /// Push a BGRA frame with an explicit WebRTC capture timestamp (µs).
-    /// Used internally to correlate metadata with the sender FrameTransform.
+    /// Push a BGRA frame with an explicit WebRTC capture timestamp (µs) on the
+    /// engine clock; the caller converts.
     pub(crate) fn push_video_frame_ts(
         &self,
         bgra: &[u8],
@@ -575,8 +580,9 @@ impl Track {
     }
 
     /// Push a frame of `pixel_format` (a `reactor_webrtc_sys::PIXEL_FORMAT_*`)
-    /// with an explicit WebRTC capture timestamp (µs). The caller has checked
-    /// the buffer holds `width * height` pixels of that format.
+    /// with an explicit WebRTC capture timestamp (µs) on the engine clock; the
+    /// caller converts. The caller has checked the buffer holds
+    /// `width * height` pixels of that format.
     pub(crate) fn push_pixels_ts(
         &self,
         pixels: &[u8],
@@ -646,7 +652,8 @@ impl Track {
     }
 
     /// Shared body of [`AudioTrack::push_frame`] / [`push_frame_at`]:
-    /// `capture_time_ms = 0` means "unknown / stamp at arrival".
+    /// `capture_time_ms` is on the engine clock (the caller converts), and
+    /// `0` means "unknown / stamp at arrival".
     pub(crate) fn push_pcm_inner(
         &self,
         pcm: &[i16],
@@ -827,13 +834,18 @@ impl VideoTrack {
         Ok(())
     }
 
-    /// Push a frame captured at `capture_time_us` ([`time_micros`]'s epoch)
-    /// rather than whenever it reaches the encoder.
+    /// Push a frame captured at `capture_time_us`
+    /// ([`time_micros`](crate::time_micros)'s epoch) rather than whenever it
+    /// reaches the encoder.
     ///
     /// A track's RTP timestamp otherwise counts only the samples handed to it,
     /// which says how much media exists but not when it was captured.
     /// Supplying the same timestamp used for the audio/video produced
     /// alongside it is what lets the receiver play them together.
+    ///
+    /// On Apple platforms a capture time that is not a recent reading of
+    /// [`time_micros`](crate::time_micros) is not used: the frame is timed on
+    /// arrival.
     pub fn push_frame_at(&self, frame: VideoFrame<'_>, capture_time_us: i64) -> Result<()> {
         self.guard_remote()?;
         check_frame(&frame)?;
@@ -852,6 +864,10 @@ impl VideoTrack {
     /// with the capture time declared by the caller. The trailer carries the
     /// value **exactly**; the millisecond-uniqueness nudge lives elsewhere and
     /// never reaches the wire value.
+    ///
+    /// On Apple platforms a capture time that is not a recent reading of
+    /// [`time_micros`](crate::time_micros) still travels in the trailer
+    /// exactly, and its frame is timed on arrival.
     pub fn push_frame_with_metadata_at(
         &self,
         frame: VideoFrame<'_>,
@@ -888,16 +904,20 @@ impl VideoTrack {
     /// Push a checked frame with no trailer. BGRA keeps its own native entry
     /// points, which stamp an unstamped frame natively; other formats go
     /// through the format-aware one, which always takes a stamp.
+    ///
+    /// A declared capture time is converted to the engine clock first, and one
+    /// judged "on arrival" takes the unstamped path.
     fn push_unmarked(&self, frame: &VideoFrame<'_>, capture_time_us: Option<i64>) {
         let (pixels, width, height) = (frame.pixels, frame.width, frame.height);
-        match (frame.format, capture_time_us) {
+        let engine_us = capture_time_us.and_then(crate::clock::engine_capture_us);
+        match (frame.format, engine_us) {
             (PixelFormat::Bgra, None) => self.0.push_video_frame_now(pixels, width, height),
             (PixelFormat::Bgra, Some(us)) => self.0.push_video_frame_ts(pixels, width, height, us),
             (format, us) => self.0.push_pixels_ts(
                 pixels,
                 width,
                 height,
-                us.unwrap_or_else(crate::time_micros),
+                us.unwrap_or_else(crate::clock::engine_now_us),
                 format.raw(),
             ),
         }
@@ -965,16 +985,21 @@ impl AudioTrack {
             .push_pcm_inner(frame.pcm, frame.sample_rate, frame.channels, 0)
     }
 
-    /// Push PCM captured at `capture_time_us` ([`time_micros`]'s epoch) rather
-    /// than whenever it reaches the encoder — see
+    /// Push PCM captured at `capture_time_us`
+    /// ([`time_micros`](crate::time_micros)'s epoch) rather than whenever it
+    /// reaches the encoder — see
     /// [`VideoTrack::push_frame_at`] for why the shared stamp matters.
+    ///
+    /// On Apple platforms a capture time that is not a recent reading of
+    /// [`time_micros`](crate::time_micros) is not used: the audio is timed on
+    /// arrival.
     pub fn push_frame_at(&self, frame: AudioFrame<'_>, capture_time_us: i64) -> Result<()> {
         self.guard_remote()?;
         self.0.push_pcm_inner(
             frame.pcm,
             frame.sample_rate,
             frame.channels,
-            capture_time_us / 1000,
+            crate::clock::engine_capture_us(capture_time_us).map_or(0, |us| us / 1000),
         )
     }
 

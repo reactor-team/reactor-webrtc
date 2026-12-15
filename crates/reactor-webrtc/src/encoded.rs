@@ -63,13 +63,17 @@ pub struct EncodedFrame<'a> {
     pub ssrc: u32,
     /// The frame's RTP timestamp.
     pub timestamp: u32,
-    /// Capture timestamp in milliseconds (monotonic, same epoch as
-    /// `webrtc::TimeMicros`). Zero when unavailable.
+    /// Capture time in milliseconds. For a sent frame, on the clock
+    /// [`time_micros`](crate::time_micros) reads; for a received frame, the
+    /// sender's absolute capture time. Zero or less when unavailable.
     pub capture_time_ms: i64,
     /// e.g. `"video/VP8"`, `"audio/opus"`.
     pub mime_type: &'a str,
     /// The encoded payload.
     pub data: &'a [u8],
+    /// The capture millisecond as libwebrtc reported it: on the engine clock
+    /// for a sent frame, which is what the sender metadata map is keyed by.
+    pub(crate) raw_capture_time_ms: i64,
     // Opaque native frame handle, for replace_data.
     frame: *mut c_void,
 }
@@ -135,12 +139,13 @@ extern "C" fn encoded_tramp(
             .to_str()
             .unwrap_or("")
     };
+    let direction = if f.direction == 1 {
+        FrameDirection::Receive
+    } else {
+        FrameDirection::Send
+    };
     let ef = EncodedFrame {
-        direction: if f.direction == 1 {
-            FrameDirection::Receive
-        } else {
-            FrameDirection::Send
-        },
+        direction,
         kind: if f.is_audio == 1 {
             MediaKind::Audio
         } else {
@@ -150,9 +155,10 @@ extern "C" fn encoded_tramp(
         payload_type: f.payload_type,
         ssrc: f.ssrc,
         timestamp: f.timestamp,
-        capture_time_ms: f.capture_time_ms,
+        capture_time_ms: public_capture_ms(crate::clock::rebase(), direction, f.capture_time_ms),
         mime_type: mime,
         data,
+        raw_capture_time_ms: f.capture_time_ms,
         frame: f.frame,
     };
     let action = match st.cb.lock() {
@@ -162,6 +168,16 @@ extern "C" fn encoded_tramp(
     match action {
         FrameAction::Forward => 0,
         FrameAction::Drop => 1,
+    }
+}
+
+/// A frame's capture millisecond as [`EncodedFrame::capture_time_ms`] reports
+/// it. A sent frame's is on the engine clock and goes to the public one. A
+/// received frame's is the sender's absolute capture time and passes through.
+fn public_capture_ms(rebase: crate::clock::Rebase, direction: FrameDirection, raw_ms: i64) -> i64 {
+    match direction {
+        FrameDirection::Send => rebase.public_ms(raw_ms),
+        FrameDirection::Receive => raw_ms,
     }
 }
 
@@ -1324,5 +1340,19 @@ mod registry_locking_tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("use_builtin_for self-deadlocked on an empty pending queue");
         assert!(fell_back, "no reservation left → builtin fallback");
+    }
+
+    #[test]
+    fn only_a_sent_frames_capture_time_is_rebased() {
+        let rebase = crate::clock::Rebase::new(90_000_000_000, true); // shift: 24 hours
+        assert_eq!(
+            public_capture_ms(rebase, FrameDirection::Send, 90_000_000),
+            3_600_000
+        );
+        assert_eq!(
+            public_capture_ms(rebase, FrameDirection::Receive, 90_000_000),
+            90_000_000
+        );
+        assert_eq!(public_capture_ms(rebase, FrameDirection::Send, 0), 0);
     }
 }

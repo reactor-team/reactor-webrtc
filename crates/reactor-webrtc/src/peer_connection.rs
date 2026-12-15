@@ -1074,9 +1074,11 @@ impl InboundRtpStats {
 /// one.
 ///
 /// The timestamps come in two groups, by the side that took them. All of them
-/// are on our clock: libwebrtc moves the sender's onto it once it has estimated
-/// the offset between the two clocks, and until then reports them as negative
-/// values that are still right relative to each other. So differences within
+/// are on the clock [`time_micros`](crate::time_micros) reads: libwebrtc moves
+/// the sender's onto it once it has estimated the offset between the two
+/// clocks, and until then reports them as negative values that are still right
+/// relative to each other. A negative value, and `-1` for a stamp that was not
+/// taken, is passed on as libwebrtc reported it. So differences within
 /// one group are times: `sender.encode_finish_ms - sender.encode_start_ms` is
 /// encode time, `receiver.decode_start_ms - receiver.receive_finish_ms` is how
 /// long the frame waited in the jitter buffer. A difference across the two
@@ -2219,6 +2221,8 @@ extern "C" fn stats_cb(ud: *mut c_void, entries: *const ReactorStatEntry, count:
         unsafe { std::slice::from_raw_parts(entries, count as usize) }
     };
     let mut report = StatsReport::default();
+    // The timing-frame stamps are on the engine clock; callers see the public one.
+    let rebase = crate::clock::rebase();
     for e in slice {
         match e.kind {
             0 => report.inbound_rtp.push(InboundRtpStats {
@@ -2249,17 +2253,17 @@ extern "C" fn stats_cb(ud: *mut c_void, entries: *const ReactorStatEntry, count:
                     is_outlier: e.timing_is_outlier != 0,
                     is_timer_triggered: e.timing_is_timer_triggered != 0,
                     sender: TimingFrameSenderTimestamps {
-                        capture_ms: e.timing_capture_ms,
-                        encode_start_ms: e.timing_encode_start_ms,
-                        encode_finish_ms: e.timing_encode_finish_ms,
-                        packetization_finish_ms: e.timing_packetization_finish_ms,
-                        pacer_exit_ms: e.timing_pacer_exit_ms,
+                        capture_ms: rebase.public_ms(e.timing_capture_ms),
+                        encode_start_ms: rebase.public_ms(e.timing_encode_start_ms),
+                        encode_finish_ms: rebase.public_ms(e.timing_encode_finish_ms),
+                        packetization_finish_ms: rebase.public_ms(e.timing_packetization_finish_ms),
+                        pacer_exit_ms: rebase.public_ms(e.timing_pacer_exit_ms),
                     },
                     receiver: TimingFrameReceiverTimestamps {
-                        receive_start_ms: e.timing_receive_start_ms,
-                        receive_finish_ms: e.timing_receive_finish_ms,
-                        decode_start_ms: e.timing_decode_start_ms,
-                        decode_finish_ms: e.timing_decode_finish_ms,
+                        receive_start_ms: rebase.public_ms(e.timing_receive_start_ms),
+                        receive_finish_ms: rebase.public_ms(e.timing_receive_finish_ms),
+                        decode_start_ms: rebase.public_ms(e.timing_decode_start_ms),
+                        decode_finish_ms: rebase.public_ms(e.timing_decode_finish_ms),
                     },
                 }),
                 decoder_implementation: stat_str_prefix(&e.codec_implementation),

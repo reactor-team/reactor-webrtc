@@ -100,7 +100,9 @@ pub struct FrameMetadata {
     /// read from is the sender's business, so a receiver can take differences
     /// between stamps from one sender and nothing else. A sender that declares
     /// none gets [`time_micros`](crate::time_micros) read on its behalf, which is
-    /// the same clock the capture-time arguments are documented in.
+    /// the same clock the capture-time arguments are documented in. On Apple
+    /// platforms that clock counts from the first time the sending process reads
+    /// it, starting at one hour.
     ///
     /// A reading before that clock's own origin has no representation here and
     /// arrives as unset.
