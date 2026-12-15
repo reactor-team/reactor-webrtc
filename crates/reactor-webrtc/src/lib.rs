@@ -40,6 +40,9 @@
 
 mod builder;
 mod chunking_times;
+// Wired to the push and stats paths in the next commit.
+#[allow(dead_code)]
+mod clock;
 pub mod codec;
 mod config;
 mod dc_chunking;
