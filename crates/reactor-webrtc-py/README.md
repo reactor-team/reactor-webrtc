@@ -227,7 +227,7 @@ for pair in report.candidate_pairs:
 
 | Function | Description |
 |----------|-------------|
-| `time_micros()` | The engine's monotonic clock in µs — the epoch every `capture_time_us` is read in, see [`docs/av-sync.md`](../../docs/av-sync.md) |
+| `time_micros()` | The clock every `capture_time_us` is read in, in µs. On Apple platforms it counts from the first time the process reads it, starting at one hour — see [`docs/av-sync.md`](../../docs/av-sync.md) |
 
 | Enum | Values |
 |------|--------|

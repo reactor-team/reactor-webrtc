@@ -31,7 +31,9 @@ use crate::metadata::FrameMetadata;
 /// The two implementations correlate differently, which is the reason this is a
 /// trait rather than one concrete queue:
 ///
-/// * A [`Track`](crate::Track) keys by `capture_time_ms`. Frames are pushed as
+/// * A [`Track`](crate::Track) keys by the capture millisecond as libwebrtc
+///   reports it, on the engine clock (`EncodedFrame::raw_capture_time_ms`), not
+///   the public `EncodedFrame::capture_time_ms`. Frames are pushed as
 ///   raw BGRA and the encoder preserves the capture timestamp, so it survives as
 ///   a join key — and simulcast layers of one frame share it, which is why the
 ///   lookup does not erase.

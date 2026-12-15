@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **On Apple platforms, `time_micros()` counts from the first time the process
+  reads it, starting at one hour.** It used to count from the device's boot,
+  so a capture time read from it put the device's uptime on the wire. Only the
+  difference between two readings taken in one process means anything:
+  readings from two processes, or from two launches of one app, are not
+  comparable. A capture time read from this clock times its frame exactly as
+  before. Linux, Android and Windows are unchanged.
+- **On Apple platforms, a capture time that is not a recent reading of
+  `time_micros()` no longer times its frame.** Recent means within the last
+  minute and not ahead of the clock. Such a stamp still travels in the
+  frame-metadata trailer exactly as given, and its frame is timed when it
+  arrives, as an undeclared push is. This covers a stamp taken from host time
+  (`mach_absolute_time`, `CACurrentMediaTime()`), which used to work because
+  the engine's clock was the host's, and a stamp counted from zero. A stamp
+  ahead of the clock used to lose its trailer and no longer does.
+- **On Apple platforms, a sent `EncodedFrame.capture_time_ms` and the nine
+  `TimingFrameInfo` stamps are on the clock `time_micros()` reads.**
+  Differences between them are unchanged.
+
 ## 0.34.0 — tvOS prebuilts
 
 A tvOS build downloads its libwebrtc as every other platform does: the prebuilt

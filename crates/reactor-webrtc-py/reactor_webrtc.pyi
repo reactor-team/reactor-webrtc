@@ -284,8 +284,13 @@ class TimingFrameInfo:
 
     Of the timing frames in the last second, it is the one that took longest.
     ``sender`` and ``receiver`` group the timestamps by the side that took
-    them; only differences within one group are exact times. Consecutive reads
-    can report the same frame again; compare ``rtp_timestamp``.
+    them; only differences within one group are exact times. All of them are
+    milliseconds on the clock ``time_micros()`` reads: libwebrtc moves the
+    sender's onto it once it has estimated the offset between the two sides'
+    clocks, and until then reports them as negative values that are still
+    right relative to each other. ``-1`` is a stamp that was not taken.
+    Consecutive reads can report the same frame again; compare
+    ``rtp_timestamp``.
     """
 
     rtp_timestamp: int
@@ -489,12 +494,21 @@ class StatsReport:
 # ── Frame metadata ────────────────────────────────────────────────────────────
 
 def time_micros() -> int:
-    """Read the engine's monotonic clock, in microseconds.
+    """Read the clock capture times are taken from, in microseconds.
 
-    The epoch the `capture_time_us` arguments of `Track.push_video_frame` and
-    `Track.push_pcm` are expressed in. Read it once per unit of produced media
-    and stamp every track with that one value: audio and video are synchronised
-    by sharing a capture time, not by reaching the encoder at the same moment.
+    On Apple platforms the clock counts from the first time the process reads
+    it, starting at one hour. Elsewhere it is the engine's monotonic clock. On
+    every platform only the difference between two readings taken in one
+    process means anything, and a capture time should be a reading of this
+    clock. On Apple platforms a capture time that is not a recent reading of it
+    still travels in the trailer exactly, and its frame is timed on arrival.
+    See `docs/av-sync.md`.
+
+    The `capture_time_us` arguments of `Track.push_video_frame` and
+    `Track.push_pcm` take their capture times on this clock. Read it once per
+    unit of produced media and stamp every track with that one value: audio and
+    video are synchronised by sharing a capture time, not by reaching the
+    encoder at the same moment.
 
         now = reactor_webrtc.time_micros()
         video.push_video_frame(bgra, w, h, capture_time_us=now)
@@ -553,9 +567,10 @@ class FrameMetadata:
 
     `capture_time_us` is when the sender says the frame was captured: the value it
     passed to `push_video_frame`, untouched, or a `time_micros()` read taken on
-    its behalf when it passed none. It comes off the sender's clock, so
-    differences between stamps from one sender are what it supports — not a
-    comparison against a local reading."""
+    its behalf when it passed none. On Apple platforms that clock counts from
+    the first time the sending process reads it, starting at one hour. It comes
+    off the sender's clock, so differences between stamps from one sender are
+    what it supports — not a comparison against a local reading."""
 
     frame_id: int
     capture_time_us: int
@@ -586,6 +601,9 @@ class EncodedFrame:
     is_key_frame: bool
     ssrc: int
     timestamp: int
+    #: Capture time in milliseconds. For a sent frame, on the clock
+    #: `time_micros()` reads; for a received frame, the sender's absolute
+    #: capture time. Zero or less when unavailable.
     capture_time_ms: int
     def replace_data(self, new_data: bytes) -> None: ...
 
@@ -632,7 +650,10 @@ class Track:
         Pass `capture_time_us` (from `time_micros()`) to say when the frame was
         captured, instead of letting it inherit the moment it reached the
         encoder. Stamping this frame and the audio produced with it from one
-        `time_micros()` read is what lets the receiver play them together.
+        `time_micros()` read is what lets the receiver play them together. On
+        Apple platforms a capture time that is not a recent reading of
+        `time_micros()` is not used to time the frame, which is timed on
+        arrival; a trailer still carries it exactly.
         Independent of `user_data`: a frame can carry either, both, or neither."""
         ...
     def on_video_frame(
@@ -691,7 +712,9 @@ class Track:
         captured. A track's RTP timestamp otherwise counts only the samples it
         has been handed, which says how much audio exists but not when it
         happened; giving this the same value as the video captured alongside it
-        is what lets the receiver play the two together."""
+        is what lets the receiver play the two together. On Apple platforms a
+        capture time that is not a recent reading of `time_micros()` is not
+        used: the audio is timed on arrival."""
         ...
     def on_audio_frame(
         self,

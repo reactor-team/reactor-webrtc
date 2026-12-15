@@ -227,7 +227,9 @@ let factory = PeerConnectionFactory::builder().with_platform_adm().build()?;
 // Per-track source (LocalPush): an independent push pipe of its own, fed
 // directly. An audio track's RTP timestamp counts the samples it has been
 // handed, so it says how much audio exists but not when it happened — stamp
-// it and the video with one clock read to keep them together. See
+// it and the video with one clock read to keep them together. On Apple
+// platforms time_micros() counts from the first time the process reads it,
+// starting at one hour. Elsewhere it is the engine's monotonic clock. See
 // docs/av-sync.md.
 let audio = factory.create_audio_track_with_options("music", {
     let mut o = AudioTrackOptions::default();

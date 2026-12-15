@@ -467,7 +467,9 @@ impl Track {
     /// it would be this library editing a value it does not own. Playout
     /// synchronisation gets it too, so a frame the model annotated still lines up
     /// with the audio produced alongside it: the trailer must not cost the caller
-    /// its timestamp.
+    /// its timestamp. On Apple platforms a capture time that is not a recent
+    /// reading of [`time_micros`](crate::time_micros) still travels in the
+    /// trailer exactly, and its frame is timed on arrival.
     ///
     /// Synchronisation is where the rounding lives. The trailer is matched to its
     /// frame by capture millisecond, so two frames stamped inside the same

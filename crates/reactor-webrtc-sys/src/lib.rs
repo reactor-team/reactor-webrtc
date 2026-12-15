@@ -72,7 +72,9 @@ pub struct ReactorEncodedFrame {
     pub ssrc: u32,
     /// RTP timestamp.
     pub timestamp: u32,
-    /// Capture timestamp in milliseconds (same monotonic epoch as `reactor_webrtc_time_micros`).
+    /// Capture timestamp in milliseconds: for a sent frame, on the engine clock
+    /// (`reactor_webrtc_time_micros`); for a received frame, the sender's
+    /// absolute capture time.
     /// Zero when unavailable (e.g. receive side before the sender sets CaptureTime).
     pub capture_time_ms: i64,
     pub data: *const u8,
@@ -1004,8 +1006,11 @@ extern "C" {
         factory: *mut PeerConnectionFactory,
         id: *const c_char,
     ) -> *mut MediaStreamTrack;
-    /// Returns the current monotonic clock in microseconds — the same epoch
-    /// used by `VideoFrame::set_timestamp_us` and `EncodedImage::CaptureTime`.
+    /// Returns the engine clock, libwebrtc's monotonic clock, in microseconds —
+    /// the same epoch used by `VideoFrame::set_timestamp_us` and
+    /// `EncodedImage::CaptureTime`. On Apple platforms
+    /// `reactor_webrtc::time_micros()` is a different clock, and the safe crate
+    /// converts between the two at its boundary.
     pub fn reactor_webrtc_time_micros() -> i64;
     /// Push a BGRA frame (`width * height * 4` bytes) into a local video track's
     /// source; converted to I420 and timestamped internally.
@@ -1016,7 +1021,8 @@ extern "C" {
         height: c_int,
     );
     /// Like `reactor_webrtc_video_track_push_frame` but uses a caller-supplied
-    /// capture timestamp (microseconds, same epoch as `reactor_webrtc_time_micros`).
+    /// capture timestamp (microseconds, on the engine clock
+    /// `reactor_webrtc_time_micros` reads).
     pub fn reactor_webrtc_video_track_push_frame_ts(
         track: *mut MediaStreamTrack,
         bgra: *const u8,
@@ -1028,8 +1034,8 @@ extern "C" {
     /// `width * height * 4` bytes, or [`PIXEL_FORMAT_RGB24`],
     /// `width * height * 3` bytes, R,G,B in memory) into a local video track's
     /// source, with a
-    /// caller-supplied capture timestamp (microseconds, same epoch as
-    /// `reactor_webrtc_time_micros`). Converted to I420 internally; an unknown
+    /// caller-supplied capture timestamp (microseconds, on the engine clock
+    /// `reactor_webrtc_time_micros` reads). Converted to I420 internally; an unknown
     /// format pushes nothing.
     pub fn reactor_webrtc_video_track_push_frame_format_ts(
         track: *mut MediaStreamTrack,
@@ -1263,8 +1269,8 @@ extern "C" {
         channels: c_int,
     );
     /// Like [`reactor_webrtc_audio_track_push_pcm`] but stamps the frame with a
-    /// caller-supplied absolute capture time (milliseconds, same epoch as
-    /// [`reactor_webrtc_time_micros`]), which reaches the encoder and lets the
+    /// caller-supplied absolute capture time (milliseconds, on the engine clock
+    /// [`reactor_webrtc_time_micros`] reads), which reaches the encoder and lets the
     /// receiver line this audio up with video captured at the same instant.
     /// `0` leaves the capture time unknown.
     pub fn reactor_webrtc_audio_track_push_pcm_ts(

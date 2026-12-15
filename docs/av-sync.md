@@ -34,9 +34,26 @@ silent, and owes both tracks a shared answer to *when was this captured*.
 
 ## Stamping both tracks from one clock read
 
-`time_micros()` is the engine's monotonic clock, the epoch every
-`capture_time_us` argument is read in. Read it once per unit of produced media
-and give that one value to every track the unit spans:
+`time_micros()` is the clock every `capture_time_us` argument is read in. On
+Apple platforms the clock counts from the first time the process reads it,
+starting at one hour. Elsewhere it is the engine's monotonic clock. On every
+platform only the difference between two readings taken in one process means
+anything, and a capture time should be a reading of this clock. On Apple
+platforms a capture time that is not a recent reading of it still travels in
+the [trailer](frame-metadata.md) exactly, and its frame is timed on arrival.
+
+Recent means within the last minute and not ahead of the clock, which a
+`time_micros()` reading taken for live media always is. A stamp read from
+another clock generally is not, for example:
+
+- a stamp counted from zero, such as microseconds since the caller's own clock
+  started;
+- a stamp taken from host time: `mach_absolute_time`, `CACurrentMediaTime()` or
+  a sample buffer's presentation time;
+- a stamp ahead of the clock, such as one read from the wall clock.
+
+Read `time_micros()` once per unit of produced media and give that one value to
+every track the unit spans:
 
 ```python
 import reactor_webrtc as rw

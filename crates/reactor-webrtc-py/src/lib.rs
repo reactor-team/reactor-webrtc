@@ -1002,8 +1002,13 @@ pub struct InboundRtpStats {
 /// One frame libwebrtc stamped at each stage of its trip, as the receiver
 /// reports it: of the timing frames in the last second, the one that took
 /// longest. `sender` and `receiver` group the timestamps by the side that
-/// took them; only differences within one group are exact times. Consecutive
-/// reads can report the same frame again; compare `rtp_timestamp`.
+/// took them; only differences within one group are exact times. All of them
+/// are milliseconds on the clock `time_micros()` reads: libwebrtc moves the
+/// sender's onto it once it has estimated the offset between the two sides'
+/// clocks, and until then reports them as negative values that are still
+/// right relative to each other. `-1` is a stamp that was not taken.
+/// Consecutive reads can report the same frame again; compare
+/// `rtp_timestamp`.
 #[pyclass(get_all)]
 #[derive(Clone)]
 pub struct TimingFrameInfo {
@@ -1587,7 +1592,8 @@ pub struct FrameMetadata {
     /// The value the sender declared, untouched — read from the sender's own
     /// clock, so differences between stamps from one sender are all a receiver
     /// can take from it. A sender that declares none gets `time_micros()` read
-    /// on its behalf.
+    /// on its behalf. On Apple platforms that clock counts from the first time
+    /// the sending process reads it, starting at one hour.
     #[pyo3(get, set)]
     pub capture_time_us: u64,
     /// Arbitrary application payload (bytes).
@@ -1794,8 +1800,10 @@ impl Track {
     /// trailer carries the same value exactly, so the far end reads the number
     /// this caller put on the frame — several tracks stamped with one read arrive
     /// carrying that one stamp. Without it the frame is stamped from a
-    /// `time_micros()` read taken here. Independent of `user_data`: a frame can
-    /// carry either, both, or neither.
+    /// `time_micros()` read taken here. On Apple platforms a capture time that
+    /// is not a recent reading of `time_micros()` is not used to time the frame,
+    /// which is timed on arrival; a trailer still carries it exactly.
+    /// Independent of `user_data`: a frame can carry either, both, or neither.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (pixels, width, height, user_data=None, capture_time_us=None, format="bgra"))]
     fn push_video_frame(
@@ -1911,7 +1919,9 @@ impl Track {
     /// captured. A track's RTP timestamp otherwise counts only the samples it
     /// has been handed, which says how much audio exists but not when it
     /// happened; giving this the same value as the video captured alongside it
-    /// is what lets the receiver play the two together.
+    /// is what lets the receiver play the two together. On Apple platforms a
+    /// capture time that is not a recent reading of `time_micros()` is not
+    /// used: the audio is timed on arrival.
     #[pyo3(signature = (pcm, sample_rate, channels, capture_time_us=None))]
     fn push_pcm(
         &self,
@@ -2224,6 +2234,9 @@ impl EncodedFrame {
     fn timestamp(&self) -> u32 {
         self.timestamp
     }
+    /// Capture time in milliseconds. For a sent frame, on the clock
+    /// `time_micros()` reads; for a received frame, the sender's absolute
+    /// capture time. Zero or less when unavailable.
     #[getter]
     fn capture_time_ms(&self) -> i64 {
         self.capture_time_ms
@@ -3837,12 +3850,21 @@ impl PeerConnectionFactory {
 
 // ── Module ────────────────────────────────────────────────────────────────────
 
-/// Read the engine's monotonic clock, in microseconds.
+/// Read the clock capture times are taken from, in microseconds.
 ///
-/// The epoch the `capture_time_us` arguments of `Track.push_video_frame` and
-/// `Track.push_pcm` are expressed in. Read it once per unit of produced media
-/// and stamp every track with that one value: audio and video are synchronised
-/// by sharing a capture time, not by reaching the encoder at the same moment.
+/// On Apple platforms the clock counts from the first time the process reads
+/// it, starting at one hour. Elsewhere it is the engine's monotonic clock. On
+/// every platform only the difference between two readings taken in one
+/// process means anything, and a capture time should be a reading of this
+/// clock. On Apple platforms a capture time that is not a recent reading of it
+/// still travels in the trailer exactly, and its frame is timed on arrival.
+/// See `docs/av-sync.md`.
+///
+/// The `capture_time_us` arguments of `Track.push_video_frame` and
+/// `Track.push_pcm` take their capture times on this clock. Read it once per
+/// unit of produced media and stamp every track with that one value: audio and
+/// video are synchronised by sharing a capture time, not by reaching the
+/// encoder at the same moment.
 #[pyfunction]
 fn time_micros() -> i64 {
     rw::time_micros()
