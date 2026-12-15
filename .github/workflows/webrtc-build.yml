@@ -9,7 +9,8 @@
 #     cut a GitHub Release (release prebuilts are also published after qualifying merges).
 #
 # Host coverage (cross-compile aware):
-#   • macos-15 (Apple Silicon + Xcode 16) → mac arm64, mac x64, iOS device + sim.
+#   • macos-15 (Apple Silicon + Xcode 16) → mac arm64, mac x64, iOS device + sim,
+#       tvOS device + sim.
 #       macos-15 ships MacOSX15.sdk; protobuf's `constinit fixed_address_empty_string`
 #       needs libc++'s constexpr allocator, absent from the MacOSX14.5.sdk on macos-14.
 #   • ubuntu-latest / ubuntu-24.04     → linux x64, android (NDK via gclient).
@@ -24,7 +25,7 @@ on:
         description: "Which targets to build"
         type: choice
         default: full
-        options: [full, mac, apple, linux, android, android-x64, win]
+        options: [full, mac, apple, tvos, linux, android, android-x64, win]
       profile:
         description: "Build profile"
         type: choice
@@ -78,6 +79,11 @@ jobs:
           mac_x64='{"os":"mac","arch":"x64","runner":"macos-15"}'
           ios_dev='{"os":"ios","arch":"arm64","runner":"macos-15","ios_env":"device"}'
           ios_sim='{"os":"ios","arch":"arm64","runner":"macos-15","ios_env":"simulator"}'
+          # tvOS is gn's iOS toolchain with target_platform="tvos" (build.sh), so it takes the iOS
+          # runner and the same device/simulator split. The simulator is arm64 only: an Intel
+          # simulator (x86_64-apple-tvos) has no archive, and build_platform.rs maps it to none.
+          tvos_dev='{"os":"tvos","arch":"arm64","runner":"macos-15","ios_env":"device"}'
+          tvos_sim='{"os":"tvos","arch":"arm64","runner":"macos-15","ios_env":"simulator"}'
           linux_x64='{"os":"linux","arch":"x64","runner":"ubuntu-latest"}'
           # linux/arm64 is cross-compiled from x86_64 (no linux-arm64 bundled clang).
           # ubuntu-24.04 is explicit x86_64; ubuntu-latest maps to arm64 in this org.
@@ -121,7 +127,10 @@ jobs:
           t="${t:-mac}"
           case "$t" in
             mac)      inc="$mac_arm" ;;
-            apple)    inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim" ;;
+            apple)    inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$tvos_dev,$tvos_sim" ;;
+            # Alone, for the same reason as android-x64 below: a publish adds the two tvOS
+            # archives to an existing release and re-uploads nothing else.
+            tvos)     inc="$tvos_dev,$tvos_sim" ;;
             linux)    inc="$linux_x64,$linux_arm,$musl_x64,$musl_arm" ;;
             android)  inc="$android,$android_x64" ;;
             # Alone, so a publish adds this one archive to an existing release: publish.sh
@@ -129,7 +138,7 @@ jobs:
             # consumers already pin by sha256.
             android-x64) inc="$android_x64" ;;
             win)      inc="$win" ;;
-            full)     inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$linux_x64,$linux_arm,$musl_x64,$musl_arm,$android,$android_x64,$win" ;;
+            full)     inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$tvos_dev,$tvos_sim,$linux_x64,$linux_arm,$musl_x64,$musl_arm,$android,$android_x64,$win" ;;
             linux-x64) inc="$linux_x64" ;;
             linux-arm) inc="$linux_arm" ;;
             *)        inc="$mac_arm" ;;
@@ -140,7 +149,7 @@ jobs:
           # The post-build jobs test the five host prebuilts (linux x64/arm64, mac arm64/x64,
           # win x64) and download each one from this run, so only the full set can feed them.
           # Any narrower selection skips them rather than failing on artifacts it never built —
-          # which is what lets the standalone android-x64 backfill reach `publish`.
+          # which is what lets a standalone android-x64 or tvos backfill reach `publish`.
           if [ "$t" = full ]; then
             echo "host_tests=true" >> "$GITHUB_OUTPUT"
           else
@@ -584,8 +593,8 @@ jobs:
     # artifacts produced by `build`; this job never invokes build.sh again.
     # The host tests may be skipped only when the selection did not build the host prebuilts
     # (see host_tests in setup); whenever they ran, every one of them must have passed. Without
-    # the explicit check a skipped dependency would skip this job outright, and the standalone
-    # android-x64 backfill could never publish.
+    # the explicit check a skipped dependency would skip this job outright, and a standalone
+    # android-x64 or tvos backfill could never publish.
     if: >-
       !cancelled() && needs.build.result == 'success' &&
       (needs.setup.outputs.host_tests != 'true' ||
