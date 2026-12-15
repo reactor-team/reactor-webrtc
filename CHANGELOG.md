@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **tvOS prebuilts, for Apple TV hardware and the simulator.** The prebuilt
+  release `webrtc-7907-a5ddff60-p17` gains
+  `reactor-webrtc-tvos-arm64-device-release.tar.zst` and
+  `reactor-webrtc-tvos-arm64-simulator-release.tar.zst`. `reactor-webrtc-sys`
+  downloads them for `aarch64-apple-tvos` and `aarch64-apple-tvos-sim` as it
+  does on the other platforms, so a tvOS build no longer needs a libwebrtc
+  built locally and given through `REACTOR_WEBRTC_LIB_DIR`. 0.33.0 resolves
+  the same tag and finds them too. Both are built for tvOS 17.0. The simulator
+  archive is arm64, for an Apple Silicon Mac: the Intel simulator
+  (`x86_64-apple-tvos`) has none.
+  - `webrtc-build.yml` builds both in its `apple` and `full` target sets, so
+    every later prebuilt tag carries them. Its new `tvos` target builds them
+    alone, which is how they were added to p17: the archives of the other
+    platforms were not rebuilt and keep their checksums.
+  - `rust-toolchain.toml` installs `aarch64-apple-tvos-sim`.
+
+### Changed
+
+- `webrtc-build/package.sh` refuses a tvOS archive that has an object built
+  for the other slice. The device and simulator archives are both arm64, and
+  only each object's build platform tells them apart. Packaging other
+  platforms is unchanged.
+
 ## 0.33.0 — H.265, and NVENC on NVIDIA GPUs
 
 H.265 crosses a peer connection, and NVIDIA GPUs encode H.264, H.265 and AV1
