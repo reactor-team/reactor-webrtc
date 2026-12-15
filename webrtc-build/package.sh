@@ -42,7 +42,8 @@ fi
 # An app links libwebrtc with -ObjC, which loads every member that defines a
 # class or a category. A member that references AVCapture* then puts a camera
 # API in the app, and the App Store asks it for NSCameraUsageDescription (patch
-# 0015). CI builds no tvOS target, so this is the only place it is checked.
+# 0015). The link test in CI does not look for the reference, so this is the
+# only place it is checked.
 if [ "$OS" = "tvos" ]; then
   CAMERA="$(nm -A -u "$STAGE/lib/libwebrtc.a" | awk '$NF ~ /AVCapture/')"
   if [ -n "$CAMERA" ]; then
@@ -51,6 +52,58 @@ if [ "$OS" = "tvos" ]; then
     exit 1
   fi
   echo "   tvOS: no AVCapture reference in libwebrtc.a"
+fi
+
+# ── tvOS: every object is built for the slice being packaged ──────────────────
+# The device and simulator archives are both arm64, so only each member's
+# LC_BUILD_VERSION platform tells them apart, and the linker refuses a member
+# built for the other one. Packaging links nothing, so read the platform
+# instead: an archive packaged under the wrong name would otherwise fail only
+# where it is next linked. Each member is judged on its own, so that one with no
+# LC_BUILD_VERSION cannot pass on the others' platform. otool says nothing of a
+# member that is not Mach-O, so the members it reported are counted against
+# ar's. otool prints the platform as a number or as a name, depending on its
+# version.
+if [ "$OS" = "tvos" ]; then
+  case "${IOS_ENV:-device}" in
+    simulator) WANT=tvossimulator ;;
+    *)         WANT=tvos ;;
+  esac
+  LIB="$STAGE/lib/libwebrtc.a"
+  MEMBERS="$(ar -t "$LIB" | grep -vc '^__\.SYMDEF' || true)"
+  BAD="$(xcrun otool -l "$LIB" | LIB="$LIB" WANT="$WANT" MEMBERS="$MEMBERS" awk '
+    function judge() {
+      if (member == "") return
+      seen++
+      if (got == ENVIRON["WANT"]) return
+      if (++bad <= 10) print "  " member ": " (got == "" ? "no LC_BUILD_VERSION" : "built for " got)
+    }
+    # A member starts at "<archive>(<member>):".
+    index($0, ENVIRON["LIB"] "(") == 1 && /\):$/ {
+      judge()
+      member = substr($0, length(ENVIRON["LIB"]) + 2, length($0) - length(ENVIRON["LIB"]) - 3)
+      got = ""
+      next
+    }
+    $1 == "cmd" { build = ($2 == "LC_BUILD_VERSION") }
+    build && $1 == "platform" {
+      p = tolower($2)
+      if (p == "3") p = "tvos"
+      if (p == "8") p = "tvossimulator"
+      if (index(" " got " ", " " p " ") == 0) got = (got == "" ? p : got " " p)
+    }
+    END {
+      judge()
+      if (bad > 10) print "  and " bad - 10 " more"
+      if (seen != ENVIRON["MEMBERS"]) print "  otool read " seen + 0 " of the " ENVIRON["MEMBERS"] " members: the others are not Mach-O objects"
+      if (ENVIRON["MEMBERS"] == 0) print "  the archive has no members"
+    }')"
+  if [ -n "$BAD" ]; then
+    echo "package.sh: tvos ${IOS_ENV:-device} needs every member of libwebrtc.a built for '$WANT':" >&2
+    echo "$BAD" >&2
+    exit 1
+  fi
+  echo "   tvOS: all $MEMBERS objects are built for $WANT"
 fi
 
 # ── Headers: mirror WebRTC's public .h tree (preserving paths) ────────────────

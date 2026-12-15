@@ -27,11 +27,9 @@ pub fn prebuilt_platform(
         // webrtc-build's package.sh gives an `IOS_ENV` variant):
         //   aarch64-apple-tvos     → tvos-arm64-device
         //   aarch64-apple-tvos-sim → tvos-arm64-simulator
-        // No release publishes either archive yet, so today the download probe
-        // fails and build.rs says so; link a local build with
-        // REACTOR_WEBRTC_LIB_DIR. Unlike iOS, the Intel simulator
-        // (x86_64-apple-tvos) maps to nothing: an arm64 archive cannot link
-        // into an x86_64 binary.
+        // Releases carry both from webrtc-7907-a5ddff60-p17 on. Unlike iOS,
+        // the Intel simulator (x86_64-apple-tvos) maps to nothing: an arm64
+        // archive cannot link into an x86_64 binary.
         "tvos" => match (arch, abi) {
             ("aarch64", "") => Some("tvos-arm64-device"),
             ("aarch64", "sim") => Some("tvos-arm64-simulator"),

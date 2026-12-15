@@ -14,7 +14,7 @@
 //!      from the baked-in `PREBUILT_TAG` and the current Cargo target triple,
 //!      download + verify + link automatically. This is the default path for
 //!      end users: `cargo add reactor-webrtc` + `cargo build` just works for
-//!      all published targets (mac, ios, linux, android, windows).
+//!      all published targets (mac, ios, tvos, linux, android, windows).
 //!      Falls back to API/check-only for unsupported targets.
 //!
 //! When a native lib is resolved we also compile the C++ glue in `glue/` (the
@@ -94,18 +94,6 @@ fn main() {
         if let Some(sha) = sha256 {
             let dir = download_prebuilt(&url, Some(&sha));
             link(&dir);
-            return;
-        }
-        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("tvos") {
-            // No release has published a tvOS archive yet, so this is the
-            // expected outcome rather than a release still on its way.
-            println!(
-                "cargo:warning=reactor-webrtc-sys: no tvOS libwebrtc prebuilt is published \
-                 ({tag}/{asset} not found). Build one with webrtc-build \
-                 (`build.sh tvos arm64`) and set REACTOR_WEBRTC_LIB_DIR to its staged \
-                 dir (lib/libwebrtc.a + include/). Building API/check only — linking \
-                 will fail with undefined reactor_webrtc_* symbols."
-            );
             return;
         }
         println!(

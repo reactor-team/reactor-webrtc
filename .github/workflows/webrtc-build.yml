@@ -9,7 +9,8 @@
 #     cut a GitHub Release (release prebuilts are also published after qualifying merges).
 #
 # Host coverage (cross-compile aware):
-#   • macos-15 (Apple Silicon + Xcode 16) → mac arm64, mac x64, iOS device + sim.
+#   • macos-15 (Apple Silicon + Xcode 16) → mac arm64, mac x64, iOS device + sim,
+#       tvOS device + sim.
 #       macos-15 ships MacOSX15.sdk; protobuf's `constinit fixed_address_empty_string`
 #       needs libc++'s constexpr allocator, absent from the MacOSX14.5.sdk on macos-14.
 #   • ubuntu-latest / ubuntu-24.04     → linux x64, android (NDK via gclient).
@@ -24,7 +25,7 @@ on:
         description: "Which targets to build"
         type: choice
         default: full
-        options: [full, mac, apple, linux, android, android-x64, win]
+        options: [full, mac, apple, tvos, linux, android, android-x64, win]
       profile:
         description: "Build profile"
         type: choice
@@ -66,6 +67,7 @@ jobs:
       profile: ${{ steps.gen.outputs.profile }}
       publish_release: ${{ steps.gen.outputs.publish_release }}
       host_tests: ${{ steps.gen.outputs.host_tests }}
+      tvos_link: ${{ steps.gen.outputs.tvos_link }}
     steps:
       # Full history: the publish gate below diffs github.event.before, which a
       # shallow clone does not contain once a push batches more than one commit.
@@ -78,6 +80,11 @@ jobs:
           mac_x64='{"os":"mac","arch":"x64","runner":"macos-15"}'
           ios_dev='{"os":"ios","arch":"arm64","runner":"macos-15","ios_env":"device"}'
           ios_sim='{"os":"ios","arch":"arm64","runner":"macos-15","ios_env":"simulator"}'
+          # tvOS is gn's iOS toolchain with target_platform="tvos" (build.sh), so it takes the iOS
+          # runner and the same device/simulator split. The simulator is arm64 only: an Intel
+          # simulator (x86_64-apple-tvos) has no archive, and build_platform.rs maps it to none.
+          tvos_dev='{"os":"tvos","arch":"arm64","runner":"macos-15","ios_env":"device"}'
+          tvos_sim='{"os":"tvos","arch":"arm64","runner":"macos-15","ios_env":"simulator"}'
           linux_x64='{"os":"linux","arch":"x64","runner":"ubuntu-latest"}'
           # linux/arm64 is cross-compiled from x86_64 (no linux-arm64 bundled clang).
           # ubuntu-24.04 is explicit x86_64; ubuntu-latest maps to arm64 in this org.
@@ -121,7 +128,10 @@ jobs:
           t="${t:-mac}"
           case "$t" in
             mac)      inc="$mac_arm" ;;
-            apple)    inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim" ;;
+            apple)    inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$tvos_dev,$tvos_sim" ;;
+            # Alone, for the same reason as android-x64 below: a publish adds the two tvOS
+            # archives to an existing release and re-uploads nothing else.
+            tvos)     inc="$tvos_dev,$tvos_sim" ;;
             linux)    inc="$linux_x64,$linux_arm,$musl_x64,$musl_arm" ;;
             android)  inc="$android,$android_x64" ;;
             # Alone, so a publish adds this one archive to an existing release: publish.sh
@@ -129,7 +139,7 @@ jobs:
             # consumers already pin by sha256.
             android-x64) inc="$android_x64" ;;
             win)      inc="$win" ;;
-            full)     inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$linux_x64,$linux_arm,$musl_x64,$musl_arm,$android,$android_x64,$win" ;;
+            full)     inc="$mac_arm,$mac_x64,$ios_dev,$ios_sim,$tvos_dev,$tvos_sim,$linux_x64,$linux_arm,$musl_x64,$musl_arm,$android,$android_x64,$win" ;;
             linux-x64) inc="$linux_x64" ;;
             linux-arm) inc="$linux_arm" ;;
             *)        inc="$mac_arm" ;;
@@ -140,12 +150,18 @@ jobs:
           # The post-build jobs test the five host prebuilts (linux x64/arm64, mac arm64/x64,
           # win x64) and download each one from this run, so only the full set can feed them.
           # Any narrower selection skips them rather than failing on artifacts it never built —
-          # which is what lets the standalone android-x64 backfill reach `publish`.
+          # which is what lets a standalone android-x64 or tvos backfill reach `publish`.
           if [ "$t" = full ]; then
             echo "host_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "host_tests=false" >> "$GITHUB_OUTPUT"
           fi
+          # tvos-link links the tvOS archives of this run. Every selection that builds one
+          # builds both, and unlike the host tests it also runs for a narrow selection.
+          case "$inc" in
+            *'"os":"tvos"'*) echo "tvos_link=true" >> "$GITHUB_OUTPUT" ;;
+            *)               echo "tvos_link=false" >> "$GITHUB_OUTPUT" ;;
+          esac
 
   build:
     needs: setup
@@ -247,6 +263,60 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # ── Post-build: link the tvOS archives ────────────────────────────────────────
+  # The jobs below test the five host prebuilts, and none of them links a tvOS archive. This
+  # one builds reactor-webrtc-sys and its tests for each tvOS target against the archive this
+  # run built, as an app would take it: extracted, through REACTOR_WEBRTC_LIB_DIR. The test
+  # binary calls into the C++ glue, so the linker resolves libwebrtc for that platform. It
+  # runs nothing, which takes a simulator or an Apple TV. `publish` waits for it, in a tvos
+  # backfill too, so an archive that does not link is not released.
+  tvos-link:
+    name: reactor-webrtc-sys link (tvos-arm64-${{ matrix.ios_env }})
+    needs: [setup, build]
+    if: needs.setup.outputs.tvos_link == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ios_env: device
+            target: aarch64-apple-tvos
+          - ios_env: simulator
+            target: aarch64-apple-tvos-sim
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select newest Xcode
+        run: |
+          # The Xcode the build job selects, so the archive meets the SDK it was built with.
+          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$latest" ] && sudo xcode-select -s "$latest/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download prebuilt artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: prebuilt-tvos-arm64-${{ matrix.ios_env }}
+          path: dl
+
+      - name: Extract prebuilt
+        run: |
+          command -v zstd >/dev/null 2>&1 || brew install zstd
+          mkdir -p prebuilt
+          zstd -dc dl/*.tar.zst | tar -x -C prebuilt
+          echo "REACTOR_WEBRTC_LIB_DIR=$GITHUB_WORKSPACE/prebuilt" >> "$GITHUB_ENV"
+
+      # rust-toolchain.toml lists both tvOS targets, so this installs their std.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-on-failure: true
+
+      - name: Link reactor-webrtc-sys and its tests
+        env:
+          # The archive's own: without it the C++ glue is compiled for the SDK's version.
+          TVOS_DEPLOYMENT_TARGET: "17.0"
+        run: cargo test -p reactor-webrtc-sys --target ${{ matrix.target }} --no-run
+
   # ── Post-build: cargo test, wheel build, python tests ─────────────────────────
   # These jobs run on every CI trigger using the artifact uploaded by the build
   # job above — no download from GitHub Releases required.  Each job downloads
@@ -328,7 +398,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/mise-pin.sh >> "$GITHUB_ENV"
 
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
           sha256: ${{ env.MISE_SHA256 }}
@@ -410,7 +480,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/mise-pin.sh >> "$GITHUB_ENV"
 
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
           sha256: ${{ env.MISE_SHA256 }}
@@ -492,7 +562,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/mise-pin.sh >> "$GITHUB_ENV"
 
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
           sha256: ${{ env.MISE_SHA256 }}
@@ -571,7 +641,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/mise-pin.sh >> "$GITHUB_ENV"
 
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
           sha256: ${{ env.MISE_SHA256 }}
@@ -579,15 +649,18 @@ jobs:
 
   # Publish the per-target prebuilts as a GitHub Release (opt-in via dispatch).
   publish:
-    needs: [setup, build, sys, webrtc, build-wheel, test-py]
+    needs: [setup, build, tvos-link, sys, webrtc, build-wheel, test-py]
     # Manual releases and qualifying merges consume the exact same build
     # artifacts produced by `build`; this job never invokes build.sh again.
+    # tvos-link is skipped only when the selection built no tvOS archive (see tvos_link in
+    # setup); whenever it ran, both archives must have linked.
     # The host tests may be skipped only when the selection did not build the host prebuilts
     # (see host_tests in setup); whenever they ran, every one of them must have passed. Without
-    # the explicit check a skipped dependency would skip this job outright, and the standalone
-    # android-x64 backfill could never publish.
+    # the explicit check a skipped dependency would skip this job outright, and a standalone
+    # android-x64 or tvos backfill could never publish.
     if: >-
       !cancelled() && needs.build.result == 'success' &&
+      (needs.setup.outputs.tvos_link != 'true' || needs.tvos-link.result == 'success') &&
       (needs.setup.outputs.host_tests != 'true' ||
        (needs.sys.result == 'success' && needs.webrtc.result == 'success' &&
         needs.build-wheel.result == 'success' && needs.test-py.result == 'success')) &&

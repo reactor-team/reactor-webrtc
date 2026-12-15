@@ -26,6 +26,8 @@ committed (see `../.gitignore`).
    also stages the bundled libc++ (see "Bundled libc++" below).
 5. **Publish** — `publish.sh` cuts a **GitHub Release** (tag
    `webrtc-<milestone>-<commit>-p<patch>`) and uploads every per-target asset.
+   Consumers pin an asset by its sha256, so the script fails if an asset the
+   release already had differs after the upload.
    `reactor-webrtc-sys` (build.rs mode 2) consumes them via their stable
    release-download URLs:
    `…/releases/download/<tag>/reactor-webrtc-<os>-<arch>-<profile>.tar.zst`
@@ -131,7 +133,7 @@ the ones installed, and a Command Line Tools update can replace 26.5 with
 another. The variable applies to mac builds, and to the host tools of tvos
 builds.
 
-### tvOS (device)
+### tvOS (device and simulator)
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
@@ -140,10 +142,16 @@ MAC_SDK_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
 ./webrtc-build/package.sh tvos arm64 release
 ```
 
+`IOS_ENV=simulator` on both commands builds and packages the simulator slice
+instead (`out/tvos-arm64-simulator-release`). It is arm64 only, for the
+simulator on an Apple Silicon Mac: there is no archive for an Intel one.
+
 - gn has no tvOS `target_os`: it is `target_os="ios"` with
   `target_platform="tvos"`, which selects the AppleTVOS SDK and the
-  `arm64-apple-tvos` triple. The library is compiled against Xcode's
-  AppleTVOS SDK (27.x is fine: a static library is never linked here).
+  `arm64-apple-tvos` triple, or with `target_environment="simulator"` the
+  AppleTVSimulator SDK and `arm64-apple-tvos-simulator`. The library is
+  compiled against Xcode's SDK (27.x is fine: a static library is never linked
+  here).
 - The minimum is tvOS **17.0**. WebRTC's `.gn` gives iOS-family builds 14.0,
   but on tvOS the audio device uses two tvOS 17.0 APIs unguarded and Xcode 27's
   libc++ no longer supports tvOS below 15; at 17.0 the build has no
@@ -160,10 +168,13 @@ MAC_SDK_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
   tvOS builds, and the capture-session helper, which patch 0015 leaves out.
 - `package.sh` refuses a tvOS archive in which any member references an
   `AVCapture*` symbol. An app that links it would need a camera usage
-  description for the App Store (patch 0015), and CI builds no tvOS target, so
-  nothing else checks it.
-- Not built: a simulator slice. `IOS_ENV=simulator` selects it
-  (`out/tvos-arm64-simulator-release`), untested.
+  description for the App Store (patch 0015), and the link test in CI does not
+  look for the reference, so nothing else checks it.
+- `package.sh` also refuses a tvOS archive unless every member is built for
+  the slice it is packaged as. Both are arm64, so only each member's
+  `LC_BUILD_VERSION` platform (tvOS, or tvOS Simulator) says which one an
+  archive is. A member with no `LC_BUILD_VERSION` is refused, and so is one
+  that is not a Mach-O object.
 
 ### Verify the build actually links (real-link proof)
 
@@ -191,15 +202,18 @@ factories — VP8/VP9/AV1; H.264 is off via `rtc_use_h264=false`). Notes:
 
 ## Target matrix
 
-Green today: `macos arm64/x64` · `ios device+sim` · `linux x64/arm64` ·
-`android arm64/x64` · `windows x64`. (`visionos` has no upstream gn `target_os`.)
-`tvos arm64 device` builds locally (above) but is not in the CI matrix or the
-published releases.
+Green today: `macos arm64/x64` · `ios device+sim` · `tvos device+sim` ·
+`linux x64/arm64` · `android arm64/x64` · `windows x64`. (`visionos` has no
+upstream gn `target_os`.) The post-build tests cover the five host prebuilts.
+For tvOS the `tvos-link` job links `reactor-webrtc-sys` and its tests for
+`aarch64-apple-tvos` and `aarch64-apple-tvos-sim` against the archives of the
+run, and a release waits for it. It runs nothing: no job has a tvOS simulator
+or an Apple TV.
 
 **CI split**: the fast public checks (fmt / check / clippy, dev-mode) run on
 GitHub Actions (`.github/workflows/ci.yml`). The heavy per-target libwebrtc
 builds also run on **GitHub Actions** (`.github/workflows/webrtc-build.yml`): a
-`targets`-driven matrix over `macos-15` (mac + iOS device/sim; Xcode 16),
+`targets`-driven matrix over `macos-15` (mac + iOS and tvOS device/sim; Xcode 16),
 `ubuntu-latest` (linux x64 + android + linux/arm64 cross) and `windows-latest`.
 The ~30GB+ checkout fits after the workflow's disk-cleanup step. Windows uses a
 dedicated PowerShell path (`build.ps1`) — depot_tools' CIPD bootstrap breaks
