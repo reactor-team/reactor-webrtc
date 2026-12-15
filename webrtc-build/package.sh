@@ -42,7 +42,8 @@ fi
 # An app links libwebrtc with -ObjC, which loads every member that defines a
 # class or a category. A member that references AVCapture* then puts a camera
 # API in the app, and the App Store asks it for NSCameraUsageDescription (patch
-# 0015). CI builds no tvOS target, so this is the only place it is checked.
+# 0015). CI packages the tvOS archives but links nothing against them, so this
+# is the only place it is checked.
 if [ "$OS" = "tvos" ]; then
   CAMERA="$(nm -A -u "$STAGE/lib/libwebrtc.a" | awk '$NF ~ /AVCapture/')"
   if [ -n "$CAMERA" ]; then
@@ -51,6 +52,33 @@ if [ "$OS" = "tvos" ]; then
     exit 1
   fi
   echo "   tvOS: no AVCapture reference in libwebrtc.a"
+fi
+
+# ── tvOS: every object is built for the slice being packaged ──────────────────
+# The device and simulator archives are both arm64, so only each member's
+# LC_BUILD_VERSION platform tells them apart, and the linker refuses a member
+# built for the other one. Nothing here links the archive, so read the platform
+# instead: an archive published under the wrong name would otherwise fail in a
+# consumer's build. otool prints the platform as a number or as a name,
+# depending on its version.
+if [ "$OS" = "tvos" ]; then
+  case "${IOS_ENV:-device}" in
+    simulator) WANT=tvossimulator ;;
+    *)         WANT=tvos ;;
+  esac
+  GOT="$(xcrun otool -l "$STAGE/lib/libwebrtc.a" | awk '
+    $1 == "cmd" { build = ($2 == "LC_BUILD_VERSION") }
+    build && $1 == "platform" {
+      p = tolower($2)
+      if (p == "3") p = "tvos"
+      if (p == "8") p = "tvossimulator"
+      print p
+    }' | sort -u | tr '\n' ' ')"
+  if [ "$GOT" != "$WANT " ]; then
+    echo "package.sh: tvos ${IOS_ENV:-device} needs every object built for '$WANT'; libwebrtc.a has: ${GOT:-<no LC_BUILD_VERSION>}" >&2
+    exit 1
+  fi
+  echo "   tvOS: every object is built for $WANT"
 fi
 
 # ── Headers: mirror WebRTC's public .h tree (preserving paths) ────────────────
