@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.34.0 — tvOS prebuilts
+
+A tvOS build downloads its libwebrtc as every other platform does: the prebuilt
+release `webrtc-7907-a5ddff60-p17` now has an archive for Apple TV hardware and
+one for the simulator on Apple Silicon. The archives of the other platforms are
+the ones 0.33.0 shipped with, and no API or ABI changes.
 
 ### Added
 
