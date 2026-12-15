@@ -166,11 +166,13 @@ simulator on an Apple Silicon Mac: there is no archive for an Intel one.
   tvOS builds, and the capture-session helper, which patch 0015 leaves out.
 - `package.sh` refuses a tvOS archive in which any member references an
   `AVCapture*` symbol. An app that links it would need a camera usage
-  description for the App Store (patch 0015), and CI links nothing against a
-  tvOS archive, so nothing else checks it.
-- `package.sh` also refuses a tvOS archive with a member built for the other
-  slice. Both are arm64, so only each member's `LC_BUILD_VERSION` platform
-  (tvOS, or tvOS Simulator) says which one an archive is.
+  description for the App Store (patch 0015), and the link test in CI does not
+  look for the reference, so nothing else checks it.
+- `package.sh` also refuses a tvOS archive unless every member is built for
+  the slice it is packaged as. Both are arm64, so only each member's
+  `LC_BUILD_VERSION` platform (tvOS, or tvOS Simulator) says which one an
+  archive is. A member with no `LC_BUILD_VERSION` is refused, and so is one
+  that is not a Mach-O object.
 
 ### Verify the build actually links (real-link proof)
 
@@ -200,9 +202,11 @@ factories — VP8/VP9/AV1; H.264 is off via `rtc_use_h264=false`). Notes:
 
 Green today: `macos arm64/x64` · `ios device+sim` · `tvos device+sim` ·
 `linux x64/arm64` · `android arm64/x64` · `windows x64`. (`visionos` has no
-upstream gn `target_os`.) The tvOS archives are built and packaged in CI, and
-published, but no job links them: the post-build tests cover the five host
-prebuilts.
+upstream gn `target_os`.) The post-build tests cover the five host prebuilts.
+For tvOS the `tvos-link` job links `reactor-webrtc-sys` and its tests for
+`aarch64-apple-tvos` and `aarch64-apple-tvos-sim` against the archives of the
+run, and a release waits for it. It runs nothing: no job has a tvOS simulator
+or an Apple TV.
 
 **CI split**: the fast public checks (fmt / check / clippy, dev-mode) run on
 GitHub Actions (`.github/workflows/ci.yml`). The heavy per-target libwebrtc
