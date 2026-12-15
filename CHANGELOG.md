@@ -18,14 +18,22 @@
     every later prebuilt tag carries them. Its new `tvos` target builds them
     alone, which is how they were added to p17: the archives of the other
     platforms were not rebuilt and keep their checksums.
+  - Its new `tvos-link` job links `reactor-webrtc-sys` and its tests for both
+    tvOS targets against the archives of the run. A release waits for it, so
+    an archive that does not link is not published.
   - `rust-toolchain.toml` installs `aarch64-apple-tvos-sim`.
 
 ### Changed
 
-- `webrtc-build/package.sh` refuses a tvOS archive that has an object built
-  for the other slice. The device and simulator archives are both arm64, and
-  only each object's build platform tells them apart. Packaging other
-  platforms is unchanged.
+- `webrtc-build/package.sh` refuses a tvOS archive unless every object in it
+  is built for the slice it is packaged as. The device and simulator archives
+  are both arm64, and only each object's build platform tells them apart. An
+  object with no build platform is refused too. Packaging other platforms is
+  unchanged.
+- `webrtc-build/publish.sh` fails if an asset the release already had differs
+  after the upload. Consumers pin a published asset by its sha256, so an
+  upload may add to a release and must not change it. Uploading the same bytes
+  again still passes.
 
 ## 0.33.0 — H.265, and NVENC on NVIDIA GPUs
 
