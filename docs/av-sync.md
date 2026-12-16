@@ -128,7 +128,7 @@ doing the work.
 
 **Video** puts the capture time straight into the RTP timestamp — video RTP
 timestamps *are* capture times, at 90 kHz. `VideoTrack::push_frame_at`
-therefore changes what goes on the wire unconditionally.
+therefore changes what goes on the wire whatever the peer negotiates.
 
 A frame that also carries [per-frame metadata](frame-metadata.md) carries the
 capture time a second way, and the two differ in what they preserve. The RTP

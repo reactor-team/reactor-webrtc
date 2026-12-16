@@ -65,7 +65,9 @@ pub struct EncodedFrame<'a> {
     pub timestamp: u32,
     /// Capture time in milliseconds. For a sent frame, on the clock
     /// [`time_micros`](crate::time_micros) reads; for a received frame, the
-    /// sender's absolute capture time. Zero or less when unavailable.
+    /// sender's absolute capture time. Zero or less when unavailable. On Apple
+    /// platforms a sent frame's value is its capture time's millisecond or the
+    /// next one.
     pub capture_time_ms: i64,
     /// e.g. `"video/VP8"`, `"audio/opus"`.
     pub mime_type: &'a str,

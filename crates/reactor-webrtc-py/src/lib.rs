@@ -1006,7 +1006,8 @@ pub struct InboundRtpStats {
 /// are milliseconds on the clock `time_micros()` reads: libwebrtc moves the
 /// sender's onto it once it has estimated the offset between the two sides'
 /// clocks, and until then reports them as negative values that are still
-/// right relative to each other. `-1` is a stamp that was not taken.
+/// right relative to each other. A zero or negative value is passed on as
+/// libwebrtc reported it.
 /// Consecutive reads can report the same frame again; compare
 /// `rtp_timestamp`.
 #[pyclass(get_all)]
@@ -2236,7 +2237,8 @@ impl EncodedFrame {
     }
     /// Capture time in milliseconds. For a sent frame, on the clock
     /// `time_micros()` reads; for a received frame, the sender's absolute
-    /// capture time. Zero or less when unavailable.
+    /// capture time. Zero or less when unavailable. On Apple platforms a sent
+    /// frame's value is its capture time's millisecond or the next one.
     #[getter]
     fn capture_time_ms(&self) -> i64 {
         self.capture_time_ms
@@ -3850,7 +3852,7 @@ impl PeerConnectionFactory {
 
 // ── Module ────────────────────────────────────────────────────────────────────
 
-/// Read the clock capture times are taken from, in microseconds.
+/// Read the clock that capture times are taken from, in microseconds.
 ///
 /// On Apple platforms the clock counts from the first time the process reads
 /// it, starting at one hour. Elsewhere it is the engine's monotonic clock. On

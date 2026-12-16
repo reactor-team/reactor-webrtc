@@ -1077,8 +1077,8 @@ impl InboundRtpStats {
 /// are on the clock [`time_micros`](crate::time_micros) reads: libwebrtc moves
 /// the sender's onto it once it has estimated the offset between the two
 /// clocks, and until then reports them as negative values that are still right
-/// relative to each other. A negative value, and `-1` for a stamp that was not
-/// taken, is passed on as libwebrtc reported it. So differences within
+/// relative to each other. A zero or negative value is passed on as libwebrtc
+/// reported it. So differences within
 /// one group are times: `sender.encode_finish_ms - sender.encode_start_ms` is
 /// encode time, `receiver.decode_start_ms - receiver.receive_finish_ms` is how
 /// long the frame waited in the jitter buffer. A difference across the two

@@ -409,8 +409,9 @@ fn the_public_clock_counts_from_one_hour() {
 
 #[test]
 fn a_stamp_counted_from_zero_delivers_its_trailer_exactly() {
-    // What the robot SDK sends. This test must not read time_micros(): in its
-    // process the first use of the clock is the conversion of a foreign stamp.
+    // A stamp counted from zero, which is what the Reactor robot SDK sends.
+    // This test must not read time_micros(): in its process the first use of
+    // the clock is the conversion of a foreign stamp.
     let (pushed, received) = deliver_stamped(|i| 5_000 + i * 33_333);
     assert!(!received.is_empty(), "no trailer arrived within 20 s");
     for meta in &received {

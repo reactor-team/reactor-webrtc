@@ -425,7 +425,7 @@ pub struct ReactorStatEntry {
     pub timing_is_outlier: u8,
     /// 1 if the timing frame was marked by the periodic timer
     pub timing_is_timer_triggered: u8,
-    /// Timing frame stamps in milliseconds, on our clock. Only differences
+    /// Timing frame stamps in milliseconds, on the engine clock. Only differences
     /// within one side's stamps are exact. Five bytes of padding precede them.
     pub timing_capture_ms: i64,
     pub timing_encode_start_ms: i64,

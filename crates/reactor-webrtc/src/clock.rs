@@ -4,7 +4,8 @@
 //! the device's uptime. The public clock is what `time_micros()` returns: the
 //! engine clock on every other platform, and on Apple platforms a clock that
 //! counts from the first time the process reads it, starting at one hour, so
-//! no capture time exposes uptime. REA-9553 removes the difference.
+//! no capture time exposes uptime. A follow-up, REA-9553, rebases the engine
+//! clock itself, which removes the difference.
 
 use std::sync::OnceLock;
 
@@ -76,7 +77,10 @@ pub(crate) fn engine_now_us() -> i64 {
 }
 
 /// The process's conversion. The first call takes the origin from
-/// `origin_us`; later calls ignore it.
+/// `origin_us`; later calls ignore it. A reader that races the first call can
+/// see a value a few microseconds under `BASE_US`, and when a push, a sender
+/// transform or a stats poll takes the origin first, the first reading is
+/// above it; all share one shift.
 fn process_rebase(origin_us: impl FnOnce() -> i64) -> Rebase {
     static REBASE: OnceLock<Rebase> = OnceLock::new();
     *REBASE.get_or_init(|| Rebase::new(origin_us(), cfg!(target_vendor = "apple")))

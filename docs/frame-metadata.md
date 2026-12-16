@@ -67,10 +67,11 @@ across **exactly**, so the receiver reads the number the sender put on the frame
 several tracks stamped from one clock read therefore arrive carrying that one
 stamp, which is what makes a multi-camera capture readable as a single moment.
 On Apple platforms a capture time that is not a recent reading of
-`time_micros()` still travels exactly, and its frame is timed on arrival. A
-push that declares none is stamped with a `time_micros()` reading taken for it;
-on Apple platforms that clock counts from the first time the sending process
-reads it, starting at one hour.
+`time_micros()` still travels exactly, and its frame is timed on arrival.
+Elsewhere a capture time ahead of the clock costs the frame its trailer, so
+stamp from `time_micros()`. A push that declares none is stamped with a
+`time_micros()` reading taken for it; on Apple platforms that clock counts from
+the first time the sending process reads it, starting at one hour.
 
 The stamp comes off the sender's clock, and what that clock is measuring is the
 sender's business. Differences between stamps from one sender are meaningful;
