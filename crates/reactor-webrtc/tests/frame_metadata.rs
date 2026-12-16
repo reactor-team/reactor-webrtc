@@ -171,6 +171,8 @@ fn frame_metadata_roundtrip() {
     let received: Arc<Mutex<Vec<FrameMetadata>>> = Arc::new(Mutex::new(Vec::new()));
     let user_data: &[u8] = b"reactor-meta-e2e";
     let stop = AtomicBool::new(false);
+    // Each push stamps its trailer with a time_micros() reading of its own.
+    let before = reactor_webrtc::time_micros();
 
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -217,6 +219,7 @@ fn frame_metadata_roundtrip() {
         }
         stop.store(true, Ordering::SeqCst);
     });
+    let after = reactor_webrtc::time_micros();
 
     let metas = received.lock().unwrap().clone();
     assert!(!metas.is_empty(), "no metadata received within 20 s");
@@ -230,6 +233,12 @@ fn frame_metadata_roundtrip() {
         assert!(
             meta.capture_time_us > 0,
             "capture_time_us must be non-zero (sample {i})"
+        );
+        assert!(
+            (before..=after).contains(&(meta.capture_time_us as i64)),
+            "capture_time_us {} is not a time_micros() reading between {before} and \
+             {after} (sample {i})",
+            meta.capture_time_us
         );
     }
 

@@ -18,7 +18,7 @@
 #![cfg(have_libwebrtc)]
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use reactor_webrtc::{
     AudioFrame, AudioTrackOptions, AudioTrackSource, FrameAction, FrameDirection, FrameMetadata,
     FrameTransform, IceCandidate, MediaKind, PeerConnection, PeerConnectionFactory,
-    PeerConnectionObserver, PeerConnectionState, PixelFormat, RtcConfiguration,
-    TransceiverDirection, VideoFrame, VideoTrack,
+    PeerConnectionObserver, PeerConnectionState, PixelFormat, RtcConfiguration, StreamKind,
+    TimingFrameInfo, TransceiverDirection, VideoFrame, VideoTrack,
 };
 
 // ── Shared test plumbing (mirrors the pattern in frame_metadata.rs) ──────────
@@ -320,6 +320,64 @@ fn sent_audio_capture_times(stamp: impl Fn(i64) -> i64 + Sync) -> Vec<i64> {
     seen
 }
 
+/// libwebrtc needs a few seconds of a two-way call to estimate the far clock.
+const TWO_WAY_LIMIT: Duration = Duration::from_secs(40);
+
+/// Both peers send video, so each can estimate the other's clock. Polls the
+/// second peer's stats every 200 ms until its inbound video reports a timing
+/// frame whose sender stamps have turned positive, and returns that frame.
+fn a_timing_frame_with_positive_sender_stamps() -> Option<TimingFrameInfo> {
+    let factory = PeerConnectionFactory::builder().build().expect("factory");
+    let config = RtcConfiguration::default();
+
+    let (pc1, s1) = make_peer(&factory, &config);
+    let (pc2, s2) = make_peer(&factory, &config);
+
+    let video1 = factory.create_video_track("video-1").expect("video track");
+    let video2 = factory.create_video_track("video-2").expect("video track");
+    pc1.add_track(&video1).expect("add video 1");
+    pc2.add_track(&video2).expect("add video 2");
+
+    negotiate(&pc1, &pc2);
+
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut seed = 0u8;
+            while !stop.load(Ordering::SeqCst) {
+                let bgra = varying_bgra(seed);
+                for video in [&video1, &video2] {
+                    video
+                        .push_frame(VideoFrame::new(&bgra, W, H))
+                        .expect("push frame");
+                }
+                seed = seed.wrapping_add(7);
+                thread::sleep(Duration::from_millis(33));
+            }
+        });
+
+        let start = Instant::now();
+        let found = loop {
+            forward_ice(&s1, &pc2);
+            forward_ice(&s2, &pc1);
+            let timing = pc2
+                .get_stats()
+                .expect("stats")
+                .inbound_rtp
+                .into_iter()
+                .find(|s| s.kind == StreamKind::Video)
+                .and_then(|s| s.timing_frame)
+                .filter(|t| t.sender.capture_ms > 0);
+            if timing.is_some() || start.elapsed() > TWO_WAY_LIMIT {
+                break timing;
+            }
+            thread::sleep(Duration::from_millis(200));
+        };
+        stop.store(true, Ordering::SeqCst);
+        found
+    })
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 // Only the Apple-only tests use it.
@@ -329,6 +387,16 @@ const MINUTE_MS: i64 = 60_000;
 
 fn on_the_public_clock(capture_ms: i64) -> bool {
     capture_ms > 0 && (reactor_webrtc::time_micros() / 1000 - capture_ms).abs() < MINUTE_MS
+}
+
+/// Whether a reported capture millisecond is that of one of the stamps
+/// `pushed`, in microseconds. On Apple platforms the conversion's offset is not
+/// a whole number of milliseconds, so it can be the stamp's millisecond or the
+/// next; elsewhere it is exactly the stamp's.
+fn at_a_pushed_stamp(capture_ms: i64, pushed: &[i64]) -> bool {
+    pushed
+        .iter()
+        .any(|&t| (0..=1).contains(&(capture_ms - t / 1000)))
 }
 
 #[cfg(target_vendor = "apple")]
@@ -438,4 +506,107 @@ fn audio_stamped_from_another_clock_goes_unstamped() {
         seen.len() >= 10 && seen.iter().all(|&ms| ms <= 0),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_stamp_five_seconds_old_times_its_video_frame_at_the_stamp() {
+    // Recent enough to be honoured, and old enough that a frame timed on
+    // arrival would be seconds off. One loopback per case.
+    fn check(case: &str, push: impl Fn(&VideoTrack, u8, i64) + Sync) {
+        let t0 = reactor_webrtc::time_micros() - 5_000_000;
+        let next = AtomicI64::new(0);
+        let pushed: Mutex<Vec<i64>> = Mutex::default();
+        let seen = sent_video_capture_times(|video, seed| {
+            let at = t0 + next.fetch_add(1, Ordering::SeqCst) * 33_333;
+            pushed.lock().unwrap().push(at);
+            push(video, seed, at);
+        });
+        let pushed = pushed.into_inner().unwrap();
+        assert!(!seen.is_empty(), "{case}: no frame seen within 20 s");
+        for &ms in &seen {
+            assert!(
+                at_a_pushed_stamp(ms, &pushed),
+                "{case}: {ms} is not a pushed stamp's millisecond; the first was {}: {seen:?}",
+                t0 / 1000
+            );
+        }
+    }
+
+    check("BGRA", |video, seed, at| {
+        video
+            .push_frame_at(VideoFrame::new(&varying_bgra(seed), W, H), at)
+            .expect("BGRA");
+    });
+    check("RGB24", |video, seed, at| {
+        let rgb = &varying_bgra(seed)[..(W * H * 3) as usize];
+        video
+            .push_frame_at(
+                VideoFrame::new(rgb, W, H).with_format(PixelFormat::Rgb24),
+                at,
+            )
+            .expect("RGB24");
+    });
+    check("with a trailer", |video, seed, at| {
+        video
+            .push_frame_with_metadata_at(VideoFrame::new(&varying_bgra(seed), W, H), b"x", at)
+            .expect("with a trailer");
+    });
+}
+
+#[test]
+fn a_stamp_five_seconds_old_times_its_audio_at_the_stamp() {
+    let t0 = reactor_webrtc::time_micros() - 5_000_000;
+    let pushed: Mutex<Vec<i64>> = Mutex::default();
+    let seen = sent_audio_capture_times(|i| {
+        let at = t0 + i * 10_000;
+        pushed.lock().unwrap().push(at);
+        at
+    });
+    let pushed = pushed.into_inner().unwrap();
+    assert!(!seen.is_empty(), "no audio frame seen within 20 s");
+    for &ms in &seen {
+        assert!(
+            at_a_pushed_stamp(ms, &pushed),
+            "{ms} is not a pushed stamp's millisecond; the first was {}: {seen:?}",
+            t0 / 1000
+        );
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_stamp_counted_from_zero_times_a_frame_with_a_trailer_on_arrival() {
+    let next = AtomicI64::new(0);
+    let seen = sent_video_capture_times(|video, seed| {
+        let at = 5_000 + next.fetch_add(1, Ordering::SeqCst) * 33_333;
+        video
+            .push_frame_with_metadata_at(VideoFrame::new(&varying_bgra(seed), W, H), b"x", at)
+            .expect("push frame");
+    });
+    assert!(!seen.is_empty(), "no frame seen within 20 s");
+    assert!(
+        seen.iter().all(|&ms| on_the_public_clock(ms)),
+        "not timed on arrival: {seen:?}"
+    );
+}
+
+#[test]
+fn in_a_two_way_call_the_senders_timing_stamps_are_on_the_public_clock() {
+    // In a one-way call they never turn positive (stats.rs).
+    let t = a_timing_frame_with_positive_sender_stamps()
+        .expect("the sender's timing stamps did not turn positive within 40 s");
+    let now_ms = reactor_webrtc::time_micros() / 1000;
+    let s = t.sender;
+    for stamp in [
+        s.capture_ms,
+        s.encode_start_ms,
+        s.encode_finish_ms,
+        s.packetization_finish_ms,
+        s.pacer_exit_ms,
+    ] {
+        assert!(
+            (now_ms - stamp).abs() < MINUTE_MS,
+            "sender stamp {stamp}, now {now_ms}: {t:?}"
+        );
+    }
 }
