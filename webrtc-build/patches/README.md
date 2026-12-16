@@ -526,45 +526,35 @@ both, 5 runs of 5 pass. The stack of the abort goes
 
 ---
 
-### 0013 — no WebRTC.framework bundle on tvOS
+### 0013 — no WebRTC.framework bundle on iOS and tvOS
 
-`0013-tvos-skip-objc-framework-bundle.patch` · touches `BUILD.gn` (+4/-1 lines)
+`0013-skip-objc-framework-bundle.patch` · touches `BUILD.gn` (+5/-3 lines)
 
-**What.** The `//:webrtc` umbrella depends on `sdk:framework_objc` only when
-`target_platform != "tvos"`. iOS, and every other platform, is unchanged.
+**What.** Removes the `//:webrtc` umbrella's dep on `sdk:framework_objc`, which
+upstream adds when `is_ios` is true. `build.sh tvos` is gn's iOS toolchain with
+`target_platform="tvos"`, so this covers both. Other platforms never had it.
 
-**Why.** `build.sh tvos` is gn's iOS toolchain with `target_platform="tvos"`, so
-`is_ios` is true and the umbrella pulls in the `WebRTC.framework` bundle. Two of
-the targets that bundle links fail to compile against the AppleTVOS SDK:
+**Why.** The dep makes every iOS-family build also link a `WebRTC.framework`
+dylib that nobody ships, and that dylib does not build:
 
-- `videocapture_objc`: `RTCCameraVideoCapturer.m` follows the device orientation
-  (`UIDeviceOrientation`, `-[UIDevice orientation]`,
-  `beginGeneratingDeviceOrientationNotifications`), all unavailable on tvOS.
-- `metal_objc`: `RTCMTLRenderer.h` declares its view as `UIView` under
-  `TARGET_OS_IOS` and `NSView` otherwise, and `TARGET_OS_IOS` is 0 on tvOS.
+- `build.sh` sets `rtc_exclude_system_time=true`, so libwebrtc has no
+  `webrtc::SystemTimeNanos()`. Our glue defines it, and the glue is not in the
+  dylib: `ld64.lld: error: undefined symbol: webrtc::SystemTimeNanos()`.
+- On tvOS, two of the targets it links do not compile against the AppleTVOS
+  SDK. In `videocapture_objc`, `RTCCameraVideoCapturer.m` follows the device
+  orientation (`UIDeviceOrientation`, `-[UIDevice orientation]`,
+  `beginGeneratingDeviceOrientationNotifications`). In `metal_objc`,
+  `RTCMTLRenderer.h` declares its view as `NSView` when `TARGET_OS_IOS` is 0.
 
 The bundle is an `apple_framework_bundle_with_umbrella_header`, so it adds no
-object files to the `complete_static_lib` (see 0004), and neither target is
-reached any other way: `gn path //:webrtc //sdk:videocapture_objc` (and
-`//sdk:metal_objc`) only go through `sdk:framework_objc`. Dropping the dep
-therefore costs nothing in `libwebrtc.a`, and it also saves linking a tvOS
-`WebRTC` dylib nobody ships. Porting the camera capturer and the Metal view to
-tvOS would be real work (tvOS has cameras only through Continuity Camera), and
-an app that wants a renderer brings its own.
+object files to the `complete_static_lib` (see 0004). Dropping the dep costs
+nothing in `libwebrtc.a`.
 
-**How it works.** `target_platform` is declared by
-`build/config/apple/mobile_config.gni`, which `webrtc.gni` imports for iOS; gn's
-`&&` short-circuits, so the condition never reads it on other platforms.
-
-**Verify.** `build.sh tvos arm64 release` archives `libwebrtc.a`; every member
-is `platform 3` (TVOS). The archive carries the VideoToolbox H.264 codecs
-(`RTCVideoEncoderH264.o`, `RTCVideoDecoderFactoryH264.o`, …), the ObjC↔native
-factories, `RTCNetworkMonitor.o` and the audio device (`audio_device_ios.o`,
-`voice_processing_audio_unit.o`, `RTCAudioSession.o`). Its object list is the
-iOS device build's (same commit, patches and SDK version) minus
-`RTCCameraPreviewView.o`, which upstream already leaves out of tvOS, and since
-0015 `AVCaptureSession+DevicePosition.o`. With iOS, the patch changes nothing:
-the dep is still there.
+**Verify.** `build.sh ios arm64` links no `obj/sdk/WebRTC` and archives
+`libwebrtc.a`. Its member list must be that of the p17 iOS archive, which was
+built with the dep. The p17 tvOS archive, built without it, already has the p17
+iOS list minus `RTCCameraPreviewView.o`, which upstream leaves out of tvOS, and
+`AVCaptureSession+DevicePosition.o` (0015).
 
 ---
 

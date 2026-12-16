@@ -1,0 +1,19 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 5bf2fd2..4c1f4c2 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -601,9 +601,11 @@ if (!build_with_chromium) {
+       if (is_android) {
+         deps += [ "sdk/android" ]
+       }
+-      if (is_ios) {
+-        deps += [ "sdk:framework_objc" ]
+-      }
++
++      # Reactor: no "sdk:framework_objc" on iOS or tvOS. That WebRTC.framework
++      # bundle adds no object files to this complete_static_lib, and it cannot
++      # link: rtc_exclude_system_time leaves SystemTimeNanos() to our glue. On
++      # tvOS two of its targets also use UIKit APIs that tvOS does not have.
+       if (is_mac || is_ios) {
+         # Reactor: real VideoToolbox H.264. ":framework_objc" above is an
+         # apple_framework_bundle_with_umbrella_header (bundle target) and

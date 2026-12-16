@@ -18,7 +18,8 @@
     `time_micros()`.
   - The prebuilt tag becomes `webrtc-7907-a5ddff60-p18`, whose Apple archives
     are built with `rtc_exclude_system_time=true`: the C++ glue supplies the
-    clock. An archive built locally before this change must be rebuilt; it fails
+    clock. Patch 0013 now drops the unshipped `WebRTC.framework` from the iOS
+    build too, because it cannot link without that clock. An archive built locally before this change must be rebuilt; it fails
     to link with a duplicate `webrtc::SystemTimeNanos()`.
 
 ### Fixed

@@ -165,7 +165,8 @@ simulator on an Apple Silicon Mac: there is no archive for an Intel one.
   sets `libyuv_disable_jpeg=true` so libyuv matches the iOS build.
 - `MAC_SDK_PATH` is needed with Xcode 27 for the same reason as on mac: the
   host tools (`protoc`, …) are macOS binaries.
-- Patch 0013 drops the `WebRTC.framework` bundle from the umbrella on tvOS; see
+- Patch 0013 drops the `WebRTC.framework` bundle from the umbrella on iOS and
+  tvOS; see
   [`patches/README.md`](patches/README.md). The archive is built from the same
   targets as the iOS one, including the VideoToolbox H.264 codecs and the
   `AVAudioSession`/VoiceProcessingIO audio device; the only differences in
