@@ -67,6 +67,8 @@ across **exactly**, so the receiver reads the number the sender put on the frame
 several tracks stamped from one clock read therefore arrive carrying that one
 stamp, which is what makes a multi-camera capture readable as a single moment. A
 push that declares none is stamped with a `time_micros()` reading taken for it.
+A stamp ahead of `time_micros()` is carried exactly as well, and its frame is
+timed on arrival.
 
 The stamp comes off the sender's clock, and what that clock is measuring is the
 sender's business. Differences between stamps from one sender are meaningful;

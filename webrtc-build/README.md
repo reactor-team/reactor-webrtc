@@ -58,14 +58,19 @@ encoder or decoder. Outside Chromium it defaults to `proprietary_codecs`, which
 is `false`: without it, a sender packetizes H.265 frames generically, which no
 other endpoint reads, and a receiver has no depacketizer for them.
 
+`rtc_exclude_system_time=true` (macOS, iOS, tvOS) leaves
+`webrtc::SystemTimeNanos()` to the embedder. The glue defines it, counting from
+the process's first reading: upstream's is the device's uptime, and libwebrtc
+puts values derived from it on the wire.
+
 The **C++ standard library** choice (`use_custom_libcxx`) is per-OS, because the
 "platform" stdlib and how a modern one is reached differ by target — and it must
 match the stdlib the consumer's glue is compiled/linked with:
 
 | OS | `use_custom_libcxx` | stdlib the glue links | key extra args |
 |----|--------------------|-----------------------|----------------|
-| macOS | `false` | platform libc++ (Xcode) | `rtc_use_h264=false` (VideoToolbox HW is the intended path; not yet wired into the glue — see `crates/reactor-webrtc/README.md` → "Target support") |
-| iOS | `false` | platform libc++ | `ios_enable_code_signing=false`, `target_environment=device\|simulator`, `rtc_use_h264=false` |
+| macOS | `false` | platform libc++ (Xcode) | `rtc_use_h264=false` (VideoToolbox HW is the intended path; not yet wired into the glue — see `crates/reactor-webrtc/README.md` → "Target support"), `rtc_exclude_system_time=true` |
+| iOS | `false` | platform libc++ | `ios_enable_code_signing=false`, `target_environment=device\|simulator`, `rtc_use_h264=false`, `rtc_exclude_system_time=true` |
 | tvOS | `false` | platform libc++ | the iOS args + `target_platform="tvos"`, `use_blink=true`, `ios_deployment_target="17.0"`, `libyuv_disable_jpeg=true` (see "tvOS" below) |
 | Linux | **`true`** | **bundled libc++ (`__Cr`)** | bundled clang, `use_sysroot=true`, `rtc_use_x11=false`, `rtc_use_pipewire=false` |
 | Android | **`true`** | **bundled libc++ (`__Cr`)** | NDK, `android_static_analysis=off`, `rtc_use_h264=false` |

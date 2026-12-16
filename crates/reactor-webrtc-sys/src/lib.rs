@@ -1004,7 +1004,8 @@ extern "C" {
         factory: *mut PeerConnectionFactory,
         id: *const c_char,
     ) -> *mut MediaStreamTrack;
-    /// Returns the current monotonic clock in microseconds — the same epoch
+    /// Returns the current monotonic clock in microseconds (on Apple platforms,
+    /// counted from the process's first reading) — the same epoch
     /// used by `VideoFrame::set_timestamp_us` and `EncodedImage::CaptureTime`.
     pub fn reactor_webrtc_time_micros() -> i64;
     /// Push a BGRA frame (`width * height * 4` bytes) into a local video track's

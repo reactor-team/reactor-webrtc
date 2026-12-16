@@ -247,6 +247,67 @@ fn frame_metadata_roundtrip() {
     );
 }
 
+/// A stamp from a clock ahead of the engine's, such as host time on Apple
+/// platforms, reaches the far end exactly. libwebrtc moves such a frame's own
+/// capture time to the present, which must not cost it the trailer.
+#[test]
+fn a_stamp_ahead_of_the_clock_delivers_its_trailer_exactly() {
+    const DAY_US: i64 = 86_400_000_000;
+
+    let factory = PeerConnectionFactory::builder().build().expect("factory");
+    let config = RtcConfiguration::default();
+    let (pc1, s1) = make_peer(&factory, &config);
+    let (pc2, s2) = make_peer(&factory, &config);
+
+    let tx1 = pc1
+        .add_transceiver(MediaKind::Video, TransceiverDirection::SendOnly)
+        .expect("send transceiver");
+    let video = factory
+        .create_video_track("ahead-video")
+        .expect("video track");
+    tx1.set_track(&video).expect("set track");
+    negotiate(&pc1, &pc2);
+
+    let received: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let mut pushed = Vec::new();
+    let mut recv_setup = false;
+    let start = Instant::now();
+    while received.lock().unwrap().len() < 3 && start.elapsed() < Duration::from_secs(20) {
+        forward_ice(&s1, &pc2);
+        forward_ice(&s2, &pc1);
+        if !recv_setup {
+            let tracks = s2.recv.lock().unwrap();
+            if let Some(remote) = tracks.iter().find_map(|t| t.as_video()) {
+                let out = received.clone();
+                remote.on_frame(move |frame| {
+                    if let Some(meta) = frame.metadata {
+                        out.lock().unwrap().push(meta.capture_time_us);
+                    }
+                });
+                recv_setup = true;
+            }
+        }
+
+        let stamp = reactor_webrtc::time_micros() + DAY_US;
+        let bgra = varying_bgra(pushed.len() as u8);
+        pushed.push(stamp as u64);
+        video
+            .push_frame_with_metadata_at(
+                reactor_webrtc::VideoFrame::new(&bgra, W, H),
+                b"ahead",
+                stamp,
+            )
+            .expect("push frame");
+        thread::sleep(Duration::from_millis(33));
+    }
+
+    let received = received.lock().unwrap().clone();
+    assert!(received.len() >= 3, "trailers received: {received:?}");
+    for stamp in &received {
+        assert!(pushed.contains(stamp), "{stamp} was never pushed");
+    }
+}
+
 /// Full E2E for `EncodedVideoTrack::push_encoded_frame_with_metadata`.
 ///
 /// Phase 1: capture a real VP8 key frame from a standard BGRA loopback via a

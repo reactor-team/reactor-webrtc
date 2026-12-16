@@ -36,7 +36,13 @@ silent, and owes both tracks a shared answer to *when was this captured*.
 
 `time_micros()` is the engine's monotonic clock, the epoch every
 `capture_time_us` argument is read in. Read it once per unit of produced media
-and give that one value to every track the unit spans:
+and give that one value to every track the unit spans.
+
+On Apple platforms the clock counts from the first time the process reads it,
+starting at about one hour, so no capture time reveals the device's uptime. A
+stamp taken from host time (`mach_absolute_time`, `CACurrentMediaTime()`,
+Python's `time.monotonic()`, a sample buffer's presentation time) is on another
+clock there. A video frame stamped ahead of `time_micros()` is timed on arrival:
 
 ```python
 import reactor_webrtc as rw

@@ -679,6 +679,12 @@ goes looking for a patch that doesn't exist:
 - **Desktop capture disabled** — `rtc_use_x11=false` + `rtc_use_pipewire=false`
   gn args (a calling SDK needs no screen capture, and this drops the libX11
   dependency), not a patch.
+- **Engine clock on Apple** — `rtc_exclude_system_time=true` leaves
+  `webrtc::SystemTimeNanos()` undefined in the mac, ios and tvos archives, and
+  the glue defines it, counting from the process's first reading instead of the
+  device's boot. The glue and the archive must agree: an archive built without
+  the arg fails to link with a duplicate symbol, and older glue against a newer
+  archive fails with an undefined one.
 - **Bundled libc++ packaging** (linux/android, ABI namespace `__Cr`) — handled by
   `package.sh` + `build.rs`, see the parent `README.md` → "Bundled libc++".
 

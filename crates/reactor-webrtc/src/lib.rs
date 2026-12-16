@@ -111,6 +111,11 @@ pub fn native_abi_version() -> u32 {
 
 /// The engine's monotonic clock, in microseconds.
 ///
+/// On Apple platforms it counts from the first time the process reads it,
+/// starting at about one hour, so a capture time says nothing about the
+/// device's uptime. On every platform only the difference between two readings
+/// taken in one process means anything.
+///
 /// The epoch [`Track::push_video_frame_at`], [`Track::push_video_frame_with_metadata_at`],
 /// and [`Track::push_pcm_at`] read their capture timestamps in. Read it once per
 /// unit of produced media and stamp every track with that one value: audio and
