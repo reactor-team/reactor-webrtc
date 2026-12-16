@@ -491,6 +491,11 @@ class StatsReport:
 def time_micros() -> int:
     """Read the engine's monotonic clock, in microseconds.
 
+    On Apple platforms it counts from the first time the process reads it,
+    starting at about one hour. On every platform only the difference between
+    two readings taken in one process means anything; it is not
+    `time.monotonic()`.
+
     The epoch the `capture_time_us` arguments of `Track.push_video_frame` and
     `Track.push_pcm` are expressed in. Read it once per unit of produced media
     and stamp every track with that one value: audio and video are synchronised

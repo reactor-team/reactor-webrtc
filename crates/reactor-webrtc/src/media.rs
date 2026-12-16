@@ -493,7 +493,10 @@ impl Track {
         // timestamp libwebrtc gets are derived from the same value, and the
         // millisecond truncation and uniqueness nudge they need stop there.
         let declared = capture_time_us.unwrap_or_else(crate::time_micros);
-        let capture_us = self.alloc_send_capture_us(Some(declared));
+        // A stamp ahead of the engine clock comes from another clock. libwebrtc
+        // would time its frame at the present, and the join key would then match
+        // nothing and cost the frame its trailer, so that is done here instead.
+        let capture_us = self.alloc_send_capture_us(Some(declared.min(crate::time_micros())));
         let meta = crate::metadata::FrameMetadata {
             frame_id: self.next_frame_id(),
             // The wire field is unsigned and 0 is its "unset", so a negative
@@ -851,7 +854,9 @@ impl VideoTrack {
     /// Same as [`push_frame_with_metadata`](Self::push_frame_with_metadata)
     /// with the capture time declared by the caller. The trailer carries the
     /// value **exactly**; the millisecond-uniqueness nudge lives elsewhere and
-    /// never reaches the wire value.
+    /// never reaches the wire value. A value ahead of
+    /// [`time_micros`](crate::time_micros) is carried exactly too, and its frame
+    /// is timed on arrival.
     pub fn push_frame_with_metadata_at(
         &self,
         frame: VideoFrame<'_>,

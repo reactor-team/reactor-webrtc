@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **On macOS, iOS and tvOS, libwebrtc's clock counts from the process's first
+  reading instead of the device's boot.** It starts at about one hour.
+  libwebrtc puts values derived from its clock on the wire (the SCTP heartbeat,
+  transport feedback), and so do callers, as capture times: all of them said how
+  long the device had been up, which Apple's required-reason rules do not let an
+  app send. `time_micros()` reads the same clock. Only the difference between
+  two readings taken in one process means anything. Linux, Android and Windows
+  are unchanged.
+  - A capture time taken from host time (`mach_absolute_time`,
+    `CACurrentMediaTime()`, Python's `time.monotonic()`) used to be on the
+    engine's clock on these platforms and no longer is. Stamp from
+    `time_micros()`.
+  - The prebuilt tag becomes `webrtc-7907-a5ddff60-p18`, whose Apple archives
+    are built with `rtc_exclude_system_time=true`: the C++ glue supplies the
+    clock. Patch 0013 now drops the unshipped `WebRTC.framework` from the iOS
+    build too, because it cannot link without that clock. An archive built locally before this change must be rebuilt; it fails
+    to link with a duplicate `webrtc::SystemTimeNanos()`.
+
+### Fixed
+
+- **A video frame stamped ahead of `time_micros()` keeps its metadata
+  trailer**, on every platform. The trailer carries the stamp exactly and the
+  frame is timed on arrival. Before, libwebrtc moved the frame's capture time to
+  the present and the trailer no longer matched it.
+
 ## 0.34.0 — tvOS prebuilts
 
 A tvOS build downloads its libwebrtc as every other platform does: the prebuilt

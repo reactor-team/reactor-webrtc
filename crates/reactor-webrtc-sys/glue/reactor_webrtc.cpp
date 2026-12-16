@@ -94,6 +94,11 @@
 // umbrella deps this needs. WEBRTC_MAC is defined for both macOS and iOS
 // (mirrors the patch's `is_mac || is_ios` condition).
 #include "apple_hw/apple_hw_codec.h"
+
+#include <mach/mach_time.h>
+#include <stdlib.h>  // arc4random_uniform
+
+#include "rtc_base/system_time.h"
 #endif
 #include "media/base/video_broadcaster.h"
 #include "media/sctp/dcsctp_transport.h"
@@ -125,6 +130,48 @@
 #ifdef REACTOR_WEBRTC_OPENH264
 #include "openh264/openh264_codec.h"
 #endif
+
+// ── Engine clock (Apple) ──────────────────────────────────────────────────────
+
+#if defined(WEBRTC_MAC)
+namespace webrtc {
+
+// libwebrtc's clock on macOS, iOS and tvOS. The archives are built with
+// rtc_exclude_system_time=true (webrtc-build/build.sh), so this is the only
+// definition. Every other clock in libwebrtc derives from it.
+//
+// Upstream's returns mach_absolute_time(), the time since the device booted,
+// and libwebrtc puts values derived from it on the wire (the SCTP heartbeat,
+// transport feedback), as callers do with capture times. This one counts from
+// the first reading in the process, so nothing sent says how long the device
+// has been up.
+//
+// It starts at one hour, because libwebrtc reads a zero time as "never" and
+// subtracts windows from "now". Up to a minute of random offset is added
+// because libwebrtc also seeds its RTP and SCTP random generators from this
+// clock, and without it the seeds of two launches would be close to each other.
+int64_t SystemTimeNanos() {
+  struct Origin {
+    mach_timebase_info_data_t timebase;
+    int64_t base_ns;
+    uint64_t ticks;
+  };
+  static const Origin origin = [] {
+    Origin o;
+    mach_timebase_info(&o.timebase);
+    constexpr int64_t kHourNs = 3'600'000'000'000;
+    constexpr uint32_t kMinuteUs = 60'000'000;
+    o.base_ns = kHourNs + int64_t{arc4random_uniform(kMinuteUs)} * 1000;
+    o.ticks = mach_absolute_time();
+    return o;
+  }();
+  const uint64_t elapsed = mach_absolute_time() - origin.ticks;
+  return origin.base_ns + static_cast<int64_t>(elapsed * origin.timebase.numer /
+                                               origin.timebase.denom);
+}
+
+}  // namespace webrtc
+#endif  // WEBRTC_MAC
 
 // ── C ABI types (must match crates/reactor-webrtc-sys/src/lib.rs) ─────────────
 
@@ -2006,7 +2053,8 @@ void* reactor_webrtc_video_track_create(void* factory, const char* id) {
 // Push a BGRA frame (width*height*4 bytes) into a local video track's source.
 // Converted to I420 and timestamped here.
 // Returns the current monotonic clock in microseconds — the same epoch used
-// by VideoFrame::set_timestamp_us and EncodedImage::CaptureTime().
+// by VideoFrame::set_timestamp_us and EncodedImage::CaptureTime(). On Apple
+// platforms it counts from the process's first reading (SystemTimeNanos above).
 int64_t reactor_webrtc_time_micros() { return webrtc::TimeMicros(); }
 
 // Push a frame of `pixel_format` (0 = BGRA, width*height*4 bytes; 1 = RGB24,

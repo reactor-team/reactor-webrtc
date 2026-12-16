@@ -113,6 +113,11 @@ link_mac_sdk() {
 #                                 sent and without a depacketizer when
 #                                 received. No H.265 codec comes with it.
 #   treat_warnings_as_errors=false → tolerate upstream warnings across milestones
+#   rtc_exclude_system_time=true (mac, ios, tvos) → libwebrtc leaves
+#                                 webrtc::SystemTimeNanos() to the embedder. The
+#                                 glue defines it, counting from the process's
+#                                 first reading: upstream's own is the device's
+#                                 uptime, which libwebrtc puts on the wire.
 gn_args() {
   local args=(
     "is_debug=$([ "$PROFILE" = debug ] && echo true || echo false)"
@@ -132,7 +137,12 @@ gn_args() {
     mac)
       # Hardware H.264 via VideoToolbox; no software OpenH264 needed.
       # Modern Xcode libc++ is the platform stdlib for both lib and glue.
-      args+=("rtc_use_h264=false" "use_custom_libcxx=false" "symbol_level=1")
+      args+=(
+        "rtc_use_h264=false"
+        "use_custom_libcxx=false"
+        "symbol_level=1"
+        "rtc_exclude_system_time=true"
+      )
       if [ -n "${MAC_SDK_PATH:-}" ]; then
         # Returned, not left to set -e: this runs inside $(gn_args), where bash
         # clears errexit, so a failure would otherwise hand gn a dangling link.
@@ -146,6 +156,7 @@ gn_args() {
         "rtc_enable_symbol_export=true"
         "rtc_use_h264=false"
         "use_custom_libcxx=false"
+        "rtc_exclude_system_time=true"
         "target_environment=\"${IOS_ENV:-device}\""
       )
       ;;
