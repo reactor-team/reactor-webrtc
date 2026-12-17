@@ -33,8 +33,10 @@ const AMPLITUDE: f64 = 8_000.0;
 // related, so harmonic distortion of one never lands in the other's bin.
 const ADM_HZ: f64 = 440.0;
 const PUSH_HZ: f64 = 2_700.0;
-// Head of the decoded stream to discard (100 ms): the first packets ramp up.
-const SKIP_SAMPLES: usize = (RATE / 10) as usize;
+// Head of the decoded stream to discard (500 ms): the first packets ramp up,
+// and a jitter buffer that starts on a host whose timers wake late stretches
+// and conceals while it settles, which smears the tones.
+const SKIP_SAMPLES: usize = (RATE / 2) as usize;
 // 500 ms of decoded mono audio per lane — plenty for a single-bin DFT.
 const ANALYSIS_SAMPLES: usize = (RATE / 2) as usize;
 // A lane must show this much more energy in its own bin than in the other's.
@@ -215,13 +217,19 @@ fn adm_and_local_push_tracks_route_independently_() {
         scope.spawn(|| {
             let frames = (RATE / 100) as usize; // 10 ms blocks
             let mut n = 0u64;
+            // Absolute deadlines: the receiver's playout pump runs in real
+            // time, so a sender that sleeps 10 ms after each push falls
+            // behind on a host whose timer wakes late (macOS CI). Its jitter
+            // buffers then run dry, and the concealment smears the tones.
+            let begun = Instant::now();
             while !stop.load(Ordering::SeqCst) {
                 factory.push_audio_frame(&tone(ADM_HZ, n, frames), RATE, CHANNELS);
                 music
                     .push_frame(AudioFrame::new(&tone(PUSH_HZ, n, frames), RATE, CHANNELS))
                     .expect("push_frame");
                 n += frames as u64;
-                thread::sleep(Duration::from_millis(10));
+                let next = begun + Duration::from_micros(n * 1_000_000 / RATE as u64);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
         let start = Instant::now();

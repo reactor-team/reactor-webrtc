@@ -111,6 +111,7 @@
 #include "rtc_base/buffer.h"
 #include "rtc_base/copy_on_write_buffer.h"
 #include "rtc_base/ssl_certificate.h"
+#include "rtc_base/task_utils/repeating_task.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/time_utils.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
@@ -616,6 +617,8 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
     const size_t channels = 2;
     const size_t frames = rate / 100;  // 10ms
     const auto period = std::chrono::milliseconds(10);
+    // The most lateness the pump repays with back-to-back pulls.
+    const auto kMaxCatchUp = std::chrono::milliseconds(100);
     std::vector<int16_t> scratch(frames * channels);
     uint64_t pulls = 0, produced = 0;
 
@@ -661,10 +664,14 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
 
       next += period;
       const auto now = std::chrono::steady_clock::now();
-      // A long stall (host suspend, scheduler starvation) is dropped rather
-      // than repaid as a burst of back-to-back pulls, which would flood the
-      // receive path with a spike of catch-up audio.
-      if (next < now) next = now;
+      // A late wake-up is repaid: the next pull comes at once and the grid
+      // stays where it was. Moving the grid to every late wake-up added the
+      // delay to the period, so a host whose timer wakes 20 ms late, as a macOS
+      // CI virtual machine can, ran the pump at half speed. A long stall (host
+      // suspend, scheduler starvation) is dropped rather than repaid as a burst
+      // of back-to-back pulls, which would flood the receive path with a spike
+      // of catch-up audio.
+      if (now - next > kMaxCatchUp) next = now;
       std::this_thread::sleep_until(next);
     }
   }
@@ -676,27 +683,120 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
   std::thread play_thread_;
 };
 
+// What the sink of a received audio track knows of its receiver's packets:
+// whether the first has arrived, and when a frame decoded from a packet last
+// reached playout. The receiver's observer and poll write it and the sink
+// reads it; the track's handle and sink own it, so either can go first.
+struct ReceivedAudio {
+  std::atomic<bool> arrived{false};
+  // webrtc::TimeMillis() of the last frame decoded from an RTP packet.
+  std::atomic<int64_t> last_packet_ms{0};
+};
+using ReceivedAudioPtr = std::shared_ptr<ReceivedAudio>;
+
+// How long a received track's all-zero blocks still pass after its last
+// decoded packet. Longer than the poll period plus Opus DTX's 400 ms between
+// packets in a silence, so a remote's sent silence never trips it; a remote
+// that stops sending gives this much silence and then nothing.
+constexpr int64_t kReceivedAudioStaleMs = 1000;
+constexpr int64_t kReceivedAudioPollMs = 100;
+
+// Marks a receiver's first RTP packet. libwebrtc calls it on the signaling
+// thread when the first packet reaches the receiver's transceiver, or at once
+// when the observer is set after that packet.
+class FirstPacketObserver : public webrtc::RtpReceiverObserverInterface {
+ public:
+  explicit FirstPacketObserver(std::weak_ptr<ReceivedAudio> state)
+      : state_(std::move(state)) {}
+  void OnFirstPacketReceived(webrtc::MediaType /*media_type*/) override {
+    if (auto s = state_.lock()) {
+      // Opens the gate before the first poll: the packet's frame plays after
+      // the jitter buffer's delay, well inside kReceivedAudioStaleMs.
+      s->last_packet_ms.store(webrtc::TimeMillis(), std::memory_order_relaxed);
+      s->arrived.store(true, std::memory_order_release);
+    }
+  }
+
+ private:
+  std::weak_ptr<ReceivedAudio> state_;
+};
+
+// The receivers a peer connection's observer polls, and whether it still may.
+// The observer holds each receiver here, and releases them all when it goes,
+// after its peer connection; a poll reads a receiver only under the lock,
+// with `alive` set. A poll never holds a receiver of its own: a task still
+// queued when the factory's worker thread is destroyed would release the
+// last reference there, and the receiver's proxy marshals its destruction to
+// a signaling thread that is gone by then.
+struct ReceivedAudioPolls {
+  std::mutex mu;
+  bool alive = true;
+  std::vector<webrtc::scoped_refptr<webrtc::RtpReceiverInterface>> receivers;
+};
+
+// Polls on the worker thread when a frame decoded from an RTP packet last
+// reached playout. The receiver's source tracker records one per frame that
+// carries packets; concealment (NetEq expand) and an empty jitter buffer
+// carry none, so its newest SSRC entry stops moving when the packets stop.
+// GetSources runs on the worker thread, where this runs, so its proxy calls
+// straight through. Ends when the track's handle and sink are gone or the
+// observer is.
+void StartReceivedAudioPoll(webrtc::Thread* worker,
+                            webrtc::RtpReceiverInterface* receiver,
+                            std::weak_ptr<ReceivedAudio> state,
+                            std::shared_ptr<ReceivedAudioPolls> polls) {
+  worker->PostTask([worker, receiver, state = std::move(state),
+                    polls = std::move(polls)]() mutable {
+    webrtc::RepeatingTaskHandle::Start(
+        worker, [receiver, state = std::move(state), polls = std::move(polls)]() {
+          auto s = state.lock();
+          if (!s) return webrtc::TimeDelta::PlusInfinity();
+          int64_t latest = 0;
+          {
+            std::lock_guard<std::mutex> lock(polls->mu);
+            if (!polls->alive) return webrtc::TimeDelta::PlusInfinity();
+            for (const auto& src : receiver->GetSources())
+              if (src.source_type() == webrtc::RtpSourceType::SSRC)
+                latest = std::max(latest, src.timestamp().ms());
+          }
+          if (latest > s->last_packet_ms.load(std::memory_order_relaxed))
+            s->last_packet_ms.store(latest, std::memory_order_relaxed);
+          return webrtc::TimeDelta::Millis(kReceivedAudioPollMs);
+        });
+  });
+}
+
 // Bridges decoded frames from a (remote) audio track to a C callback. WebRTC
 // audio-sink data is interleaved int16 PCM (bits_per_sample == 16).
 class AudioFrameSink : public webrtc::AudioTrackSinkInterface {
  public:
+  // `received` is the track's receiver state; null for a track that has no
+  // receiver, whose frames all pass.
   AudioFrameSink(void* userdata,
-                 void (*on_audio)(void*, const int16_t*, int, int, int))
-      : userdata_(userdata), on_audio_(on_audio) {}
+                 void (*on_audio)(void*, const int16_t*, int, int, int),
+                 ReceivedAudioPtr received)
+      : userdata_(userdata),
+        on_audio_(on_audio),
+        received_(std::move(received)) {}
   void OnData(const void* audio_data, int /*bits_per_sample*/, int sample_rate,
               size_t number_of_channels, size_t number_of_frames) override {
-    // The playout pump fires this sink every 10 ms for every PeerConnection,
-    // even for peers that are not sending audio.  When no RTP has arrived the
-    // jitter buffer outputs all-zero frames (comfort noise / empty buffer).
-    // Forwarding those frames to the model as if they were real audio doubles
-    // (or multiplies) the effective audio input rate in multi-peer sessions,
-    // causing the model to emit audio faster than peers can play it back.
     const int16_t* pcm = static_cast<const int16_t*>(audio_data);
-    const size_t total = number_of_frames * number_of_channels;
-    bool has_signal = false;
-    for (size_t i = 0; i < total && !has_signal; ++i)
-      if (pcm[i] != 0) has_signal = true;
-    if (!has_signal) return;
+    // The playout pump fires this sink every 10 ms for every PeerConnection,
+    // even for one whose remote sends no audio, or no longer does: its jitter
+    // buffer gives all-zero frames. Passing those on would feed the
+    // application a stream of zeros for each such peer beside the audio of
+    // the one that sends. So an all-zero frame passes only while the
+    // receiver's packets reach playout, from its first packet until
+    // kReceivedAudioStaleMs after its last: the remote's silence is
+    // delivered, the silence of a remote that stopped or never sent is not.
+    // A frame with signal always passes.
+    if (received_ && !Fresh()) {
+      const size_t total = number_of_frames * number_of_channels;
+      bool has_signal = false;
+      for (size_t i = 0; i < total && !has_signal; ++i)
+        if (pcm[i] != 0) has_signal = true;
+      if (!has_signal) return;
+    }
 
     if (audio_debug()) {
       static uint64_t n = 0;
@@ -711,8 +811,16 @@ class AudioFrameSink : public webrtc::AudioTrackSinkInterface {
   }
 
  private:
+  bool Fresh() const {
+    if (!received_->arrived.load(std::memory_order_acquire)) return false;
+    return webrtc::TimeMillis() -
+               received_->last_packet_ms.load(std::memory_order_relaxed) <=
+           kReceivedAudioStaleMs;
+  }
+
   void* userdata_;
   void (*on_audio_)(void*, const int16_t*, int, int, int);
+  ReceivedAudioPtr received_;
 };
 
 // The pixel layouts a raw video frame crosses the C boundary in.
@@ -878,6 +986,8 @@ struct ReactorMediaStreamTrack {
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track;
   std::unique_ptr<FrameSink> sink;
   std::unique_ptr<AudioFrameSink> audio_sink;
+  // Remote audio track: what its sink knows of the receiver's packets.
+  ReceivedAudioPtr received_audio;
 };
 
 // Bridges data-channel events to C callbacks.
@@ -985,9 +1095,21 @@ struct ReactorFactory {
 class ReactorPcObserver : public webrtc::PeerConnectionObserver {
  public:
   explicit ReactorPcObserver(const ReactorPcCallbacks& cb) : cb_(cb) {}
+  // Runs after the peer connection is gone: stops the polls, then releases
+  // their receivers outside the lock, as a release can wait on the signaling
+  // thread.
+  ~ReactorPcObserver() override {
+    std::vector<webrtc::scoped_refptr<webrtc::RtpReceiverInterface>> receivers;
+    {
+      std::lock_guard<std::mutex> lock(polls_->mu);
+      polls_->alive = false;
+      receivers.swap(polls_->receivers);
+    }
+  }
 
   // Set right after construction, before any callback can fire.
   void SetNetworkThread(webrtc::Thread* t) { network_thread_ = t; }
+  void SetWorkerThread(webrtc::Thread* t) { worker_thread_ = t; }
 
   void OnSignalingChange(
       webrtc::PeerConnectionInterface::SignalingState new_state) override {
@@ -1035,6 +1157,20 @@ class ReactorPcObserver : public webrtc::PeerConnectionObserver {
     if (!track) return;
     auto* handle = new ReactorMediaStreamTrack();
     handle->track = std::move(track);
+    if (handle->track->kind() == webrtc::MediaStreamTrackInterface::kAudioKind) {
+      handle->received_audio = std::make_shared<ReceivedAudio>();
+      first_packet_observers_.push_back(
+          std::make_unique<FirstPacketObserver>(handle->received_audio));
+      receiver->SetObserver(first_packet_observers_.back().get());
+      if (worker_thread_) {
+        {
+          std::lock_guard<std::mutex> lock(polls_->mu);
+          polls_->receivers.push_back(receiver);
+        }
+        StartReceivedAudioPoll(worker_thread_, receiver.get(),
+                               handle->received_audio, polls_);
+      }
+    }
     cb_.on_track(cb_.userdata, handle);
   }
 
@@ -1044,6 +1180,14 @@ class ReactorPcObserver : public webrtc::PeerConnectionObserver {
   }
   ReactorPcCallbacks cb_;
   webrtc::Thread* network_thread_ = nullptr;
+  webrtc::Thread* worker_thread_ = nullptr;
+  // The receivers of this peer connection's received-audio polls.
+  std::shared_ptr<ReceivedAudioPolls> polls_ =
+      std::make_shared<ReceivedAudioPolls>();
+  // One per OnTrack, touched only on the signaling thread. Each receiver
+  // holds a raw pointer to its own, and this observer outlives the peer
+  // connection and so every receiver it made.
+  std::vector<std::unique_ptr<FirstPacketObserver>> first_packet_observers_;
 };
 
 // Holds the observer alongside the peer connection. The PC holds a raw pointer
@@ -1706,6 +1850,7 @@ void* reactor_webrtc_peer_connection_create(void* factory,
   if (callbacks) cb = *callbacks;
   rpc->observer = std::make_unique<ReactorPcObserver>(cb);
   rpc->observer->SetNetworkThread(rpc->network_thread);
+  rpc->observer->SetWorkerThread(rf->worker_thread.get());
 
   webrtc::PeerConnectionInterface::RTCConfiguration rtc_config;
   rtc_config.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
@@ -2241,7 +2386,8 @@ void reactor_webrtc_audio_track_add_sink(
   }
   auto* at = static_cast<webrtc::AudioTrackInterface*>(h->track.get());
   if (h->audio_sink) at->RemoveSink(h->audio_sink.get());
-  h->audio_sink = std::make_unique<AudioFrameSink>(userdata, on_audio);
+  h->audio_sink =
+      std::make_unique<AudioFrameSink>(userdata, on_audio, h->received_audio);
   at->AddSink(h->audio_sink.get());
   if (audio_debug())
     fprintf(stderr,

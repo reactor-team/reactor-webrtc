@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.36.0 — received audio keeps its silence
+
+A received audio track now reaches its sink with every 10 ms block while its
+remote sends, silence included, so an application that keeps time by the
+samples it receives sees each pause at its true length. A sink that dropped
+all-zero blocks now also gets the remote's silence; code that treated each call
+as speech must look at the samples. No API or ABI changes. The prebuilt release
+stays `webrtc-7907-a5ddff60-p18`.
+
+### Fixed
+
+- **The playout pump keeps its rate when its timer wakes late.** The pump
+  that drives every received audio track's sink moved its schedule to each late
+  wake-up, so the delay added to every 10 ms period. On a host whose timer woke
+  20 ms late, received audio reached the application at half speed; macOS CI
+  virtual machines did this. The pump now repays a late wake-up with the next
+  pull at once, and drops only a stall longer than 100 ms.
+- **A received audio track carries the remote's silence.** Its sink was not
+  called for a 10 ms block whose samples were all zero, so a remote's digital
+  silence reached the application as almost nothing: 2 s of zeros between two
+  tones arrived as a few milliseconds. An application that keeps time by the
+  samples it receives found every pause shorter than it was. The sink now
+  starts with the receiver's first RTP packet, and from then on every block
+  reaches it, silence included.
+  - A track whose remote never sends still reaches its sink with nothing. The
+    playout pump runs for every receiver, and an empty jitter buffer gives
+    all-zero blocks; skipping them was what kept a peer that sends no audio
+    from feeding the application a stream of zeros, and the first packet now
+    does that.
+  - A track whose remote stops sending, or that the remote pauses, reaches its
+    sink for about 1 s after its last RTP packet and then with nothing, as
+    before. An all-zero block passes only while the receiver's packets reach
+    playout; the receiver's source tracker, polled every 100 ms on the worker
+    thread, tells when the last one did. Without this, a peer that once sent
+    audio fed the application zeros until its track ended. A block with signal
+    always passes.
+
 ## 0.35.0 — no device uptime on Apple platforms
 
 On macOS, iOS and tvOS, the engine clock no longer says how long the device has
