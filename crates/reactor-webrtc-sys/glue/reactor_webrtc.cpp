@@ -617,6 +617,8 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
     const size_t channels = 2;
     const size_t frames = rate / 100;  // 10ms
     const auto period = std::chrono::milliseconds(10);
+    // The most lateness the pump repays with back-to-back pulls.
+    const auto kMaxCatchUp = std::chrono::milliseconds(100);
     std::vector<int16_t> scratch(frames * channels);
     uint64_t pulls = 0, produced = 0;
 
@@ -662,10 +664,14 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
 
       next += period;
       const auto now = std::chrono::steady_clock::now();
-      // A long stall (host suspend, scheduler starvation) is dropped rather
-      // than repaid as a burst of back-to-back pulls, which would flood the
-      // receive path with a spike of catch-up audio.
-      if (next < now) next = now;
+      // A late wake-up is repaid: the next pull comes at once and the grid
+      // stays where it was. Moving the grid to every late wake-up added the
+      // delay to the period, so a host whose timer wakes 20 ms late, as a macOS
+      // CI virtual machine can, ran the pump at half speed. A long stall (host
+      // suspend, scheduler starvation) is dropped rather than repaid as a burst
+      // of back-to-back pulls, which would flood the receive path with a spike
+      // of catch-up audio.
+      if (now - next > kMaxCatchUp) next = now;
       std::this_thread::sleep_until(next);
     }
   }
