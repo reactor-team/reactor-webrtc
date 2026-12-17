@@ -951,6 +951,12 @@ impl AudioTrack {
 
     /// Subscribe to decoded PCM. Replaces any previous sink. The closure runs
     /// on a WebRTC thread.
+    ///
+    /// A remote track hands it one block per 10 ms of playout, from the first
+    /// RTP packet its receiver gets: a track whose remote never sends hands it
+    /// nothing. From then on every block reaches it, the remote's silence
+    /// included, and a remote that stops sending gives all-zero blocks until
+    /// the track ends.
     pub fn on_frame(&self, cb: impl for<'a> FnMut(AudioFrame<'a>) + Send + 'static) {
         self.0.attach_audio_sink(cb);
     }

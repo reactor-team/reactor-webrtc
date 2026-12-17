@@ -676,27 +676,46 @@ class FrameAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
   std::thread play_thread_;
 };
 
+// Whether a receiver has had its first RTP packet. The receiver's observer
+// sets it and the sink of its track reads it; either can outlive the other.
+using PacketsArrived = std::shared_ptr<std::atomic<bool>>;
+
+// Marks a receiver's first RTP packet. libwebrtc calls it on the signaling
+// thread when the first packet reaches the receiver's transceiver, or at once
+// when the observer is set after that packet.
+class FirstPacketObserver : public webrtc::RtpReceiverObserverInterface {
+ public:
+  explicit FirstPacketObserver(PacketsArrived arrived)
+      : arrived_(std::move(arrived)) {}
+  void OnFirstPacketReceived(webrtc::MediaType /*media_type*/) override {
+    arrived_->store(true, std::memory_order_release);
+  }
+
+ private:
+  PacketsArrived arrived_;
+};
+
 // Bridges decoded frames from a (remote) audio track to a C callback. WebRTC
 // audio-sink data is interleaved int16 PCM (bits_per_sample == 16).
 class AudioFrameSink : public webrtc::AudioTrackSinkInterface {
  public:
+  // `arrived` is the track's receiver's first-packet flag; null for a track
+  // that has no receiver, whose frames all pass.
   AudioFrameSink(void* userdata,
-                 void (*on_audio)(void*, const int16_t*, int, int, int))
-      : userdata_(userdata), on_audio_(on_audio) {}
+                 void (*on_audio)(void*, const int16_t*, int, int, int),
+                 PacketsArrived arrived)
+      : userdata_(userdata), on_audio_(on_audio), arrived_(std::move(arrived)) {}
   void OnData(const void* audio_data, int /*bits_per_sample*/, int sample_rate,
               size_t number_of_channels, size_t number_of_frames) override {
     // The playout pump fires this sink every 10 ms for every PeerConnection,
-    // even for peers that are not sending audio.  When no RTP has arrived the
-    // jitter buffer outputs all-zero frames (comfort noise / empty buffer).
-    // Forwarding those frames to the model as if they were real audio doubles
-    // (or multiplies) the effective audio input rate in multi-peer sessions,
-    // causing the model to emit audio faster than peers can play it back.
+    // even for one whose remote sends no audio: its empty jitter buffer gives
+    // all-zero frames. Passing those on would feed the application a stream
+    // of zeros for each such peer beside the audio of the one that sends, so
+    // a received track's frames start with its receiver's first RTP packet.
+    // From then on every frame passes, the remote's silence included, so the
+    // application gets as many samples as the remote sent.
+    if (arrived_ && !arrived_->load(std::memory_order_acquire)) return;
     const int16_t* pcm = static_cast<const int16_t*>(audio_data);
-    const size_t total = number_of_frames * number_of_channels;
-    bool has_signal = false;
-    for (size_t i = 0; i < total && !has_signal; ++i)
-      if (pcm[i] != 0) has_signal = true;
-    if (!has_signal) return;
 
     if (audio_debug()) {
       static uint64_t n = 0;
@@ -713,6 +732,7 @@ class AudioFrameSink : public webrtc::AudioTrackSinkInterface {
  private:
   void* userdata_;
   void (*on_audio_)(void*, const int16_t*, int, int, int);
+  PacketsArrived arrived_;
 };
 
 // The pixel layouts a raw video frame crosses the C boundary in.
@@ -878,6 +898,8 @@ struct ReactorMediaStreamTrack {
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track;
   std::unique_ptr<FrameSink> sink;
   std::unique_ptr<AudioFrameSink> audio_sink;
+  // Remote track: set once its receiver has had its first RTP packet.
+  PacketsArrived packets_arrived;
 };
 
 // Bridges data-channel events to C callbacks.
@@ -1035,6 +1057,10 @@ class ReactorPcObserver : public webrtc::PeerConnectionObserver {
     if (!track) return;
     auto* handle = new ReactorMediaStreamTrack();
     handle->track = std::move(track);
+    handle->packets_arrived = std::make_shared<std::atomic<bool>>(false);
+    first_packet_observers_.push_back(
+        std::make_unique<FirstPacketObserver>(handle->packets_arrived));
+    receiver->SetObserver(first_packet_observers_.back().get());
     cb_.on_track(cb_.userdata, handle);
   }
 
@@ -1044,6 +1070,10 @@ class ReactorPcObserver : public webrtc::PeerConnectionObserver {
   }
   ReactorPcCallbacks cb_;
   webrtc::Thread* network_thread_ = nullptr;
+  // One per OnTrack, touched only on the signaling thread. Each receiver
+  // holds a raw pointer to its own, and this observer outlives the peer
+  // connection and so every receiver it made.
+  std::vector<std::unique_ptr<FirstPacketObserver>> first_packet_observers_;
 };
 
 // Holds the observer alongside the peer connection. The PC holds a raw pointer
@@ -2241,7 +2271,8 @@ void reactor_webrtc_audio_track_add_sink(
   }
   auto* at = static_cast<webrtc::AudioTrackInterface*>(h->track.get());
   if (h->audio_sink) at->RemoveSink(h->audio_sink.get());
-  h->audio_sink = std::make_unique<AudioFrameSink>(userdata, on_audio);
+  h->audio_sink =
+      std::make_unique<AudioFrameSink>(userdata, on_audio, h->packets_arrived);
   at->AddSink(h->audio_sink.get());
   if (audio_debug())
     fprintf(stderr,

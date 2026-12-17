@@ -1973,7 +1973,9 @@ impl Track {
     }
 
     /// Register `callback(pcm: bytes, sample_rate, channels, frames)` for
-    /// decoded audio from a remote track. `pcm` is i16 little-endian.
+    /// decoded audio from a remote track. `pcm` is i16 little-endian. Blocks
+    /// start with the receiver's first RTP packet; from then on every block
+    /// calls it, all-zero ones included.
     fn on_audio_frame(&mut self, py: Python, callback: PyObject) -> PyResult<()> {
         let native = Arc::clone(self.audio()?);
         // Same worker-thread dispatch as `on_video_frame`.

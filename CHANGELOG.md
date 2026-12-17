@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A received audio track carries the remote's silence.** Its sink was not
+  called for a 10 ms block whose samples were all zero, so a remote's digital
+  silence reached the application as almost nothing: 2 s of zeros between two
+  tones arrived as a few milliseconds. An application that keeps time by the
+  samples it receives found every pause shorter than it was. The sink now
+  starts with the receiver's first RTP packet, and from then on every block
+  reaches it, silence included.
+  - A track whose remote never sends still reaches its sink with nothing. The
+    playout pump runs for every receiver, and an empty jitter buffer gives
+    all-zero blocks; skipping them was what kept a peer that sends no audio
+    from feeding the application a stream of zeros, and the first packet now
+    does that.
+  - A track whose remote stops sending goes on with all-zero blocks, as its
+    playout does, until the track ends.
+
 ## 0.35.0 — no device uptime on Apple platforms
 
 On macOS, iOS and tvOS, the engine clock no longer says how long the device has

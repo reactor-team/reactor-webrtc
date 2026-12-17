@@ -660,10 +660,7 @@ class Track:
 
         `metadata` is `None` when no receiver transform is attached or when the
         sender did not include a trailer. When `metadata` is `None` and the
-        4-arg call raises any exception, it is retried as a 3-arg call.
-
-        Note: all-zero frames (empty jitter buffer from peers with no incoming
-        RTP) are suppressed and will not trigger this callback."""
+        4-arg call raises any exception, it is retried as a 3-arg call."""
         ...
     def handoff_stats(self) -> HandoffStats:
         """How long this remote video track took to hand decoded frames to the
@@ -704,8 +701,11 @@ class Track:
     ) -> None:
         """Register `callback(pcm: bytes, sample_rate: int, channels: int, frames: int)`.
 
-        Note: all-zero frames (empty jitter buffer from peers with no incoming RTP)
-        are suppressed and will not trigger this callback."""
+        A remote track calls it once per 10 ms block of playout, from the first
+        RTP packet its receiver gets: a track whose remote never sends never
+        calls it. From then on every block calls it, the remote's silence
+        included, so the callback gets as many samples as were sent; a remote
+        that stops sending gives all-zero blocks until the track ends."""
         ...
 
 class EncodedVideoTrack:
