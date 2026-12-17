@@ -1,9 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.36.0 — received audio keeps its silence
+
+A received audio track now reaches its sink with every 10 ms block while its
+remote sends, silence included, so an application that keeps time by the
+samples it receives sees each pause at its true length. A sink that dropped
+all-zero blocks now also gets the remote's silence; code that treated each call
+as speech must look at the samples. No API or ABI changes. The prebuilt release
+stays `webrtc-7907-a5ddff60-p18`.
 
 ### Fixed
 
+- **The playout pump keeps its rate when its timer wakes late.** The pump
+  that drives every received audio track's sink moved its schedule to each late
+  wake-up, so the delay added to every 10 ms period. On a host whose timer woke
+  20 ms late, received audio reached the application at half speed; macOS CI
+  virtual machines did this. The pump now repays a late wake-up with the next
+  pull at once, and drops only a stall longer than 100 ms.
 - **A received audio track carries the remote's silence.** Its sink was not
   called for a 10 ms block whose samples were all zero, so a remote's digital
   silence reached the application as almost nothing: 2 s of zeros between two
