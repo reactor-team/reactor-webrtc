@@ -1291,7 +1291,9 @@ extern "C" {
     /// interleaved i16 (`frames*channels` samples, valid only during the call)
     /// — until the track is destroyed. A remote track's blocks start with its
     /// receiver's first RTP packet; from then on every block fires, all-zero
-    /// ones included, and a remote that stops sending gives all-zero blocks.
+    /// ones included, while its packets reach playout. A remote that stops
+    /// sending gives about 1 s of blocks after its last packet, then only
+    /// blocks with signal.
     pub fn reactor_webrtc_audio_track_add_sink(
         track: *mut MediaStreamTrack,
         userdata: *mut c_void,

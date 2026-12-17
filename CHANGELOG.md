@@ -16,8 +16,13 @@
     all-zero blocks; skipping them was what kept a peer that sends no audio
     from feeding the application a stream of zeros, and the first packet now
     does that.
-  - A track whose remote stops sending goes on with all-zero blocks, as its
-    playout does, until the track ends.
+  - A track whose remote stops sending, or that the remote pauses, reaches its
+    sink for about 1 s after its last RTP packet and then with nothing, as
+    before. An all-zero block passes only while the receiver's packets reach
+    playout; the receiver's source tracker, polled every 100 ms on the worker
+    thread, tells when the last one did. Without this, a peer that once sent
+    audio fed the application zeros until its track ended. A block with signal
+    always passes.
 
 ## 0.35.0 — no device uptime on Apple platforms
 

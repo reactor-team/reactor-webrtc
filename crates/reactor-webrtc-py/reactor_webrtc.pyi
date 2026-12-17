@@ -704,8 +704,9 @@ class Track:
         A remote track calls it once per 10 ms block of playout, from the first
         RTP packet its receiver gets: a track whose remote never sends never
         calls it. From then on every block calls it, the remote's silence
-        included, so the callback gets as many samples as were sent; a remote
-        that stops sending gives all-zero blocks until the track ends."""
+        included, so the callback gets as many samples as were sent. A remote
+        that stops sending, or whose track is paused, calls it for about 1 s
+        after its last packet, then no more until its packets come back."""
         ...
 
 class EncodedVideoTrack:
