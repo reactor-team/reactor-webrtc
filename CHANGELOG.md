@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.35.0 — no device uptime on Apple platforms
+
+On macOS, iOS and tvOS, the engine clock no longer says how long the device has
+been up, so neither capture times nor libwebrtc's own packets carry that off the
+device. No API or ABI changes, but code on those platforms that stamps frames
+from host time must stamp from `time_micros()` instead. The prebuilt release is
+`webrtc-7907-a5ddff60-p18`.
 
 ### Changed
 
@@ -19,8 +25,9 @@
   - The prebuilt tag becomes `webrtc-7907-a5ddff60-p18`, whose Apple archives
     are built with `rtc_exclude_system_time=true`: the C++ glue supplies the
     clock. Patch 0013 now drops the unshipped `WebRTC.framework` from the iOS
-    build too, because it cannot link without that clock. An archive built locally before this change must be rebuilt; it fails
-    to link with a duplicate `webrtc::SystemTimeNanos()`.
+    build too, because it cannot link without that clock. An archive built
+    locally before this change must be rebuilt; it fails to link with a
+    duplicate `webrtc::SystemTimeNanos()`.
 
 ### Fixed
 
